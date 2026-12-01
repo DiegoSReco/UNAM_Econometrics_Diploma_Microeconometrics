@@ -1,0 +1,2682 @@
+---
+title: "Diplomado Econometría Modulo IV:<br> Modelos de Respuesta Binaria"
+subtitle: "Universidad Nacional Autónoma de México (UNAM)<br>Facultad de Economía"
+author: "Mtro. Diego Sánchez Rojas"
+editor: visual
+title-slide-attributes:
+  data-background-color: "#303864"
+execute:
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    fig.align: center
+    dpi: 120
+format:
+  revealjs:
+    theme: [default, unam.scss]
+    center-subtitle-slide: false
+    slide-number: c/t
+    self-contained: true
+    slide-level: 4
+    incremental: false
+    include-in-header:
+      text: |
+        <style>
+        .reveal .slides section.seccion h2 { color: #FFFFFF; border-bottom: 4px solid #F5CD3D; padding-bottom: .2em; }
+        .reveal .slides section.seccion p { color: #F5CD3D; }
+        .reveal .fuente { font-size: 0.6em; color: #5E5E5E; margin-top: 0.6em; }
+        .reveal .pregunta { border: 2px dashed #303864; padding: .4em .8em; border-radius: 6px; margin: .5em 0; }
+        .reveal .definicion code { color: #F5CD3D; background: transparent; }
+        </style>
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Paquetes (mismos del script + los necesarios para DAGs y gráficas)
+if (!require(pacman, quietly = TRUE)) {install.packages('pacman')}
+library(pacman)
+p_load('wooldridge', 'tidyverse', 'modelsummary', 'skimr', 'dplyr', 'gtsummary',
+       'car', 'pscl', 'margins', 'sandwich', 'lmtest',
+       'ggdag', 'dagitty', 'patchwork', 'knitr')
+
+# UNAM
+col_azul   <- "#303864"
+col_dorado <- "#F5CD3D"
+col_gris   <- "#8C8C8C"
+
+# Tema de gráficas
+tema_unam <- function(base_size = 18) {
+  theme_minimal(base_size = base_size) +
+    theme(plot.title = element_text(face = "bold", colour = col_azul),
+          plot.subtitle = element_text(colour = "grey30"),
+          legend.position = "bottom",
+          panel.grid.minor = element_blank())
+}
+
+# Formato de números para el texto
+# (round(...) + 0 convierte -0 en 0 y evita el glifo "-0.00")
+fmt <- function(x, d = 3) formatC(round(as.numeric(x), d) + 0, format = "f", digits = d)
+pp  <- function(x, d = 1) formatC(round(100 * as.numeric(x), d) + 0, format = "f", digits = d)
+
+# Función para dibujar DAGs con colores por rol
+roles_col <- c("Tratamiento"            = col_dorado,
+               "Resultado"              = col_azul,
+               "Confusor (se controla)" = "#8E95B5",
+               "No observado"           = "#E3E3E3",
+               "Mediador"               = "#5E5E5E",
+               "Colisionador"           = "#B5B5B5",
+               "Mediador y colisionador" = "#3F3F3F")
+
+dibuja_dag <- function(dag, roles, etiquetas = NULL, titulo = NULL, subtitulo = NULL,
+                       tam_nodo = 25, tam_texto = 4.6) {
+  td <- tidy_dagitty(dag)
+  td$data <- td$data |>
+    mutate(rol = factor(roles[name], levels = names(roles_col)),
+           etiqueta = if (is.null(etiquetas)) name else coalesce(etiquetas[name], name),
+           color_texto = ifelse(rol %in% c("Resultado", "Mediador", "Mediador y colisionador"),
+                                "white", "black"),
+           linea = ifelse(roles[name] == "No observado", "dashed", "solid"))
+  ggplot(td, aes(x = x, y = y, xend = xend, yend = yend)) +
+    geom_dag_edges(aes(edge_linetype = linea), edge_colour = "grey30", edge_width = 0.8,
+                   arrow_directed = grid::arrow(length = grid::unit(9, "pt"), type = "closed")) +
+    ggraph::scale_edge_linetype_identity() +
+    geom_dag_point(aes(colour = rol), size = tam_nodo) +
+    geom_dag_text(aes(label = etiqueta, colour = I(color_texto)), size = tam_texto,
+                  fontface = "bold") +
+    scale_colour_manual(values = roles_col, name = NULL) +
+    labs(title = titulo, subtitle = subtitulo) +
+    theme_dag(base_size = 16) +
+    theme(legend.position = "bottom",
+          plot.title = element_text(colour = col_azul, face = "bold")) +
+    guides(colour = guide_legend(nrow = 2, override.aes = list(size = 7))) +
+    coord_cartesian(clip = "off")
+}
+```
+
+#### Contenido
+
+**I.** Motivación: ¿por qué un modelo especial para $y \in \{0,1\}$?
+
+**II.** Modelo de probabilidad lineal (MPL)
+
+**III.** Aplicación: participación laboral de la mujer (Mroz, 1987) y su **diagrama causal**
+
+**IV.** Modelos índice: Probit y Logit
+
+**V.** Estimación por máxima verosimilitud
+
+**VI.** Interpretación: efectos parciales (APE y PEA) y odds ratios
+
+**VII.** Ejercicio final: de los DAGs a los modelos
+
+**VIII.** Resumen y errores comunes
+
+#### Objetivos de aprendizaje
+
+Al final de la sesión podrás:
+
+1.  Escribir la **probabilidad de respuesta** $P(y=1\mid\mathbf{x})$ para el MPL, el probit y el logit.
+2.  Explicar por qué el MPL puede predecir fuera de $[0,1]$ y por qué es heterocedástico.
+3.  Derivar la **log-verosimilitud** de un modelo índice y estimarlo en R con `glm()`.
+4.  Calcular e interpretar **efectos parciales** (promedio y en la media) en puntos porcentuales.
+5.  Dibujar un **diagrama causal (DAG)** y decidir qué controlar para que la lectura de un coeficiente sea (o no) causal.
+6.  Traducir cada DAG en una **especificación** (conjunto de ajuste) y explicar por qué el efecto cambia respecto del modelo "con todos los controles".
+
+## I. Motivación {.seccion background-color="#303864"}
+
+¿Qué cambia cuando la variable dependiente sólo vale 0 o 1?
+
+#### Modelos de respuesta binaria: ¿dónde aparecen? {.smaller}
+
+-   Los modelos de respuesta binaria son fundamentales cuando la variable de interés es dicotómica (0 o 1).
+
+-   Economía laboral:
+
+    -   Participar en la fuerza laboral (1) vs no participar (0)
+    -   Formal (1) vs informal (0)
+    -   Sindicalizarse (1) vs no sindicalizarse (0)
+
+-   Economía de la salud:
+
+    -   Actividad física (1) vs no actividad física (0)
+    -   Seguro médico público (1) vs privado (0)
+
+-   Industria financiera:
+
+    -   Aprobar un crédito (1) vs no aprobar (0)
+
+#### La variable dependiente binaria {.smaller}
+
+Formalmente $y$ es una variable aleatoria que toma dos únicos valores:
+
+$$
+y = \begin{cases}
+0 & \text{si no} \\
+1 & \text{si sí}
+\end{cases}
+$$
+
+::: definicion
+**Probabilidad de respuesta (response probability):** $\quad p(\mathbf{x}) = P(y = 1 \mid \mathbf{x}) = P(y = 1 \mid x_1, x_2, \dots, x_K)$
+:::
+
+-   Queremos modelar **cómo cambia la probabilidad de que ocurra el evento** cuando cambian las características $\mathbf{x}$.
+
+::: fuente
+Wooldridge (2009); Wooldridge (2010), cap. 15.
+:::
+
+#### Idea clave: con $y$ binaria, la media condicional *es* una probabilidad {.smaller}
+
+Como $y$ sólo vale 0 o 1:
+
+$$
+E(y \mid \mathbf{x}) = 1 \cdot P(y=1\mid\mathbf{x}) + 0 \cdot P(y=0\mid\mathbf{x}) = P(y=1\mid\mathbf{x}) = p(\mathbf{x})
+$$
+
+y su varianza condicional queda determinada por la misma probabilidad:
+
+$$
+\text{Var}(y \mid \mathbf{x}) = p(\mathbf{x})\,[1 - p(\mathbf{x})]
+$$
+
+::: idea
+**Dos consecuencias que guiarán toda la clase:** (1) cualquier modelo de $E(y\mid\mathbf{x})$ debe producir valores en $[0,1]$; (2) la varianza **depende de** $\mathbf{x}$: con $y$ binaria la heterocedasticidad es la regla, no la excepción.
+:::
+
+::: fuente
+Wooldridge (2010), cap. 15.
+:::
+
+#### Misma nube de puntos, tres modelos {.smaller}
+
+```{r}
+#| label: sim_comparacion
+#| echo: false
+#| fig-width: 11
+#| fig-height: 5.6
+
+# Datos simulados con verdad conocida (mismo DGP que el script)
+set.seed(123)
+n <- 200
+x_sim <- seq(-3, 3, length.out = n)
+prob_true <- 1 / (1 + exp(-(0.5 + 1.5 * x_sim)))   # P(y=1|x) verdadera: logística
+y_sim <- rbinom(n, 1, prob_true)
+df_sim <- tibble(x = x_sim, y = y_sim)
+
+mpl_sim    <- lm(y ~ x, data = df_sim)
+probit_sim <- glm(y ~ x, data = df_sim, family = binomial(link = "probit"))
+logit_sim  <- glm(y ~ x, data = df_sim, family = binomial(link = "logit"))
+
+df_sim_fit <- df_sim |>
+  mutate(MPL = predict(mpl_sim),
+         Probit = predict(probit_sim, type = "response"),
+         Logit = predict(logit_sim, type = "response")) |>
+  pivot_longer(c(MPL, Probit, Logit), names_to = "modelo", values_to = "p_hat") |>
+  mutate(modelo = factor(modelo, levels = c("MPL", "Probit", "Logit")))
+
+fuera_sim <- mean(predict(mpl_sim) < 0 | predict(mpl_sim) > 1)
+
+g_sim <- ggplot(df_sim_fit, aes(x = x, y = p_hat, colour = modelo, linetype = modelo)) +
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = 1, ymax = Inf, fill = col_dorado, alpha = 0.25) +
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = 0, fill = col_dorado, alpha = 0.25) +
+  annotate("text", x = -2.2, y = 1.13, label = "Probabilidad > 1: imposible", size = 5, colour = "grey25") +
+  annotate("text", x = 2.2, y = -0.13, label = "Probabilidad < 0: imposible", size = 5, colour = "grey25") +
+  geom_hline(yintercept = c(0, 1), colour = "grey50", linewidth = 0.3) +
+  geom_point(data = df_sim, aes(x = x, y = y), inherit.aes = FALSE,
+             position = position_jitter(height = 0.03, width = 0, seed = 1),
+             alpha = 0.35, colour = "grey30") +
+  geom_line(linewidth = 1.5) +
+  scale_colour_manual(values = c(MPL = col_gris, Probit = col_dorado, Logit = col_azul), name = "Modelo") +
+  scale_linetype_manual(values = c(MPL = "dashed", Probit = "solid", Logit = "solid"), name = "Modelo") +
+  scale_y_continuous(breaks = seq(0, 1, 0.25)) +
+  labs(title = "MPL vs Probit vs Logit sobre los mismos datos",
+       subtitle = "Puntos: y observada (0/1, con ligero desplazamiento vertical). Líneas: P(y = 1 | x) estimada",
+       x = "x", y = "P(y = 1 | x)") +
+  tema_unam()
+g_sim
+```
+
+-   La recta del MPL se sale de $[0,1]$ en `r pp(fuera_sim)`% de las observaciones; probit y logit se "doblan" para quedarse dentro y son casi indistinguibles.
+
+## II. Modelo de probabilidad lineal (MPL) {.seccion background-color="#303864"}
+
+Intuición → fórmula → ejemplo a mano → R
+
+#### El modelo de probabilidad lineal {.smaller}
+
+-   La probabilidad de respuesta es la **probabilidad condicional** de que $y$ tome el valor 1, dados los regresores $x_1, x_2, \dots, x_k$:
+
+$$p(x) = P(y = 1 \mid x_1, x_2, ..., x_k)$$
+
+-   La forma más sencilla de modelarla es suponer que es **lineal** en los parámetros:
+
+$$P(y=1 \mid \mathbf{x}) = \beta_0 + \beta_1 x_1 + \beta_2 x_2 + \dots + \beta_k x_k \qquad (m.1)$$
+
+-   (m.1) es la especificación del **Modelo de Probabilidad Lineal** (MPL o *LPM, linear probability model*). Como $E(y\mid\mathbf{x}) = P(y=1\mid\mathbf{x})$, se estima por **MCO** con $y$ binaria como variable dependiente.
+
+::: fuente
+Wooldridge (2009); Wooldridge (2010), cap. 15.
+:::
+
+#### Interpretación de $\beta_j$ en el MPL {.smaller}
+
+Si $x_1$ no aparece en otras funciones del modelo (cuadrados, interacciones), su efecto parcial es:
+
+$$
+\beta_1 = \frac{\partial P(y = 1 \mid \mathbf{x})}{\partial x_1}
+$$
+
+-   $\beta_1$ es el cambio en la **probabilidad de éxito** cuando $x_1$ aumenta en una unidad, *ceteris paribus*.
+
+-   Si $x_1$ es **binaria**, $\beta_1$ es la **diferencia en la probabilidad** de éxito entre $x_1 = 1$ y $x_1 = 0$ (manteniendo lo demás constante).
+
+::: ojo
+**Ojo (unidades):** $\beta_j$ está en *probabilidad*. Para reportarlo en **puntos porcentuales (pp)** se multiplica por 100: $\hat\beta_j = 0.04 \Rightarrow$ 4 pp, **no** "4%".
+:::
+
+::: fuente
+Wooldridge (2009).
+:::
+
+#### Transformaciones funcionales {.smaller}
+
+Podemos incluir funciones como $x_j^2$, $\log(x_j)$, interacciones, etc.; esto **no cambia la interpretación general**:
+
+-   Los coeficientes miden efectos sobre $E(y\mid\mathbf{x}) = P(y=1\mid\mathbf{x})$, es decir, sobre la **probabilidad**.
+
+-   Con un término cuadrático el efecto parcial ya no es una constante:
+
+$$
+P(y=1\mid\mathbf{x}) = \beta_0 + \beta_1 x_1 + \beta_2 x_1^2 + \dots \quad\Rightarrow\quad \frac{\partial P(y=1\mid\mathbf{x})}{\partial x_1} = \beta_1 + 2\beta_2 x_1
+$$
+
+::: fuente
+Wooldridge (2009).
+:::
+
+#### Desventaja 1: el MPL no está acotado {.smaller}
+
+-   El MPL no describe bien la probabilidad de respuesta a menos que el rango de $\mathbf{x}$ esté muy restringido.
+
+-   La probabilidad predicha es una **función lineal**:
+
+$$
+ \hat P(y = 1 \mid \mathbf{x}) = \hat\beta_0 + \hat\beta_1 x_1 + \dots + \hat\beta_k x_k
+$$
+
+-   Una función lineal **no está acotada**: puede tomar cualquier valor real.
+
+-   Resultado: es común que el MPL prediga **valores fuera de** $[0, 1]$ (lo veremos en el ejemplo y con datos reales).
+
+#### Desventaja 2: efecto marginal constante {.smaller}
+
+$$\frac{\partial P(y = 1 \mid \mathbf{x})}{\partial x_j} = \beta_j$$
+
+-   Cada unidad adicional de $x_j$ **siempre cambia la probabilidad en la misma cantidad**, sin importar en qué nivel se encuentre ni cuánto valgan las demás variables.
+
+-   Ejemplo: pasar de 0 a 1 hijo pequeño y pasar de 3 a 4 hijos pequeños tendrían el **mismo** efecto sobre la probabilidad de trabajar.
+
+-   Si la probabilidad ya es cercana a 0 o a 1, no puede seguir moviéndose al mismo ritmo: la relación verdadera tiene que ser **no lineal** en los extremos.
+
+#### ¿En qué contexto es funcional el MPL? {.smaller}
+
+-   **Efecto marginal lineal**: la probabilidad no puede estar relacionada linealmente con las variables independientes para *todos* los valores posibles.
+
+-   El MPL no representa exactamente cómo cambia la probabilidad de un evento (conseguir trabajo, aprobar un crédito), porque esa función no puede ser lineal en todo el dominio de $\mathbf{x}$.
+
+-   Pero puede ser una **aproximación local** razonable en el rango donde se concentra la mayoría de las observaciones.
+
+-   En la práctica, cuando las explicativas están moderadamente distribuidas (p. ej. entre 5 y 15 años de educación, o entre 20 y 60 años de edad), la relación lineal puede aproximar bien a la probabilidad verdadera.
+
+::: idea
+**Regla práctica:** el MPL suele aproximar bien los **efectos parciales promedio**; falla sobre todo al **predecir** probabilidades individuales en los extremos.
+:::
+
+#### Ejemplo básico: los datos {.smaller}
+
+Tenemos $n = 10$ observaciones con:
+
+-   $y_i$: variable binaria (0 o 1)
+-   $x_i$: variable continua (sin contenido económico: sólo ilustra el álgebra)
+
+$$
+\begin{array}{c|cccccccccc}
+i & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
+\hline
+y_i & 0 & 0 & 1 & 0 & 1 & 1 & 1 & 0 & 1 & 1 \\
+x_i & 2 & 3 & 5 & 4 & 7 & 8 & 9 & 6 & 10 & 11 \\
+\end{array}
+$$
+
+#### Ejemplo básico: el modelo {.smaller}
+
+Planteamos el MPL a estimar:
+
+$$P(y_i = 1 \mid x_i) = \beta_0 + \beta_1 x_i \quad\Longleftrightarrow\quad y_i = \beta_0 + \beta_1 x_i + u_i, \quad E(u_i\mid x_i)=0$$
+
+En el MPL se usa MCO (OLS) para estimar $\beta_0$ y $\beta_1$:
+
+$$
+\hat{\boldsymbol\beta}_{OLS} = (\mathbf{X}'\mathbf{X})^{-1}\mathbf{X}'\mathbf{y}
+$$
+
+#### Ejemplo básico: matriz de diseño {.smaller}
+
+**Matriz de diseño** $\mathbf{X}$ y vector $\mathbf{y}$:
+
+$$\mathbf{X} = \begin{pmatrix}
+1 & 2 \\
+1 & 3 \\
+1 & 5 \\
+1 & 4 \\
+1 & 7 \\
+1 & 8 \\
+1 & 9 \\
+1 & 6 \\
+1 & 10 \\
+1 & 11
+\end{pmatrix}_{10 \times 2} \quad
+\mathbf{y} = \begin{pmatrix}
+0 \\
+0 \\
+1 \\
+0 \\
+1 \\
+1 \\
+1 \\
+0 \\
+1 \\
+1
+\end{pmatrix}_{10 \times 1}$$
+
+#### Ejemplo básico: $\mathbf{X}'\mathbf{X}$ {.smaller}
+
+$$
+\mathbf{X}'\mathbf{X} = \begin{pmatrix}
+\sum_{i=1}^{10} 1 & \sum_{i=1}^{10} x_i \\
+\sum_{i=1}^{10} x_i & \sum_{i=1}^{10} x_i^2
+\end{pmatrix} = \begin{pmatrix}
+10 & 65 \\
+65 & 505
+\end{pmatrix}
+$$
+
+-   $\det(\mathbf{X}'\mathbf{X}) = 10 \cdot 505 - 65^2 = 825$
+
+#### Ejemplo básico: inversa y $\mathbf{X}'\mathbf{y}$ {.smaller}
+
+-   Calculamos la inversa $(\mathbf{X}'\mathbf{X})^{-1}$:
+
+$$
+(\mathbf{X}' \mathbf{X})^{-1} = \frac{1}{825}
+\begin{bmatrix}
+505 & -65 \\
+-65 & 10
+\end{bmatrix}
+$$
+
+-   y $\mathbf{X}'\mathbf{y}$:
+
+$$
+\mathbf{X}'\mathbf{y} = \begin{pmatrix}
+\sum_{i=1}^{10} y_i \\
+\sum_{i=1}^{10} x_i y_i
+\end{pmatrix} = \begin{pmatrix}
+6 \\
+50
+\end{pmatrix}
+$$
+
+#### Ejemplo básico: $\hat{\boldsymbol\beta}$ {.smaller}
+
+$$
+\hat{\boldsymbol\beta} = \frac{1}{825}
+\begin{bmatrix}
+505 & -65 \\
+-65 & 10
+\end{bmatrix}
+\begin{bmatrix}
+6 \\
+50
+\end{bmatrix}
+= \frac{1}{825}
+\begin{bmatrix}
+-220 \\
+110
+\end{bmatrix}
+= \begin{bmatrix}
+-0.2667 \\
+0.1333
+\end{bmatrix}
+$$
+
+-   Modelo estimado:
+
+$$\hat{P}(y_i = 1 \mid x_i) = -0.2667 + 0.1333\, x_i$$
+
+-   Interpretación: una unidad más de $x$ aumenta la probabilidad de $y=1$ en **13.3 pp**, en cualquier punto de $x$.
+
+#### Ejemplo básico: comprobación en R {.smaller}
+
+-   En R podemos hacerlo de forma "manual" o con la función `lm()`:
+
+```{r}
+#| echo: true
+#| label: toyexamp
+
+# Variables
+x <- c(2, 3, 5, 4, 7, 8, 9, 6, 10, 11)
+y <- c(0, 0, 1, 0, 1, 1, 1, 0, 1, 1)
+
+# Cálculo matricial
+X <- cbind(1, x)
+beta_hat <- solve(t(X) %*% X) %*% t(X) %*% y
+print(beta_hat)
+
+# Modelo lineal utilizando formula lm
+modelo_lpm <- lm(y ~ x)
+print( modelo_lpm)
+```
+
+#### Ejemplo básico: predicciones del MPL {.smaller}
+
+::::: columns
+::: {.column width="45%"}
+```{r}
+#| label: toy_pred_tabla
+#| echo: false
+
+tibble(x = sort(x)) |>
+  mutate(p_hat = round(coef(modelo_lpm)[1] + coef(modelo_lpm)[2] * x, 4),
+         `¿Probabilidad válida?` = case_when(p_hat < 0 ~ "No (< 0)",
+                                             p_hat > 1 ~ "No (> 1)",
+                                             p_hat == 0 ~ "Frontera (= 0)",
+                                             TRUE ~ "Sí")) |>
+  rename(`$x_i$` = x, `$\\hat P(y=1 \\mid x_i)$` = p_hat) |>
+  kable(digits = 4, align = "ccc")
+```
+:::
+
+::: {.column width="55%"}
+```{r}
+#| label: toy_pred_plot
+#| echo: false
+#| fig-width: 6.5
+#| fig-height: 5.5
+
+tibble(x = x, y = y) |>
+  ggplot(aes(x, y)) +
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = 1, ymax = Inf, fill = col_dorado, alpha = 0.3) +
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = 0, fill = col_dorado, alpha = 0.3) +
+  geom_abline(intercept = coef(modelo_lpm)[1], slope = coef(modelo_lpm)[2],
+              colour = col_azul, linewidth = 1.4) +
+  geom_point(size = 4, colour = "grey25") +
+  scale_x_continuous(breaks = 2:11) +
+  scale_y_continuous(breaks = seq(-0.2, 1.2, 0.2)) +
+  coord_cartesian(ylim = c(-0.2, 1.25)) +
+  labs(title = "MPL del ejemplo básico",
+       subtitle = "Zona dorada: probabilidades imposibles",
+       x = "x", y = "y  /  P(y = 1 | x) estimada") +
+  tema_unam(16)
+```
+:::
+:::::
+
+-   Para $x \geq 10$ la "probabilidad" predicha supera 1: **limitación del MPL**.
+
+## III. Aplicación: participación laboral de la mujer {.seccion background-color="#303864"}
+
+Datos de Mroz (1987) · pregunta causal · DAG · MPL
+
+#### El ejemplo de Wooldridge {.smaller}
+
+-   Usamos datos de *T.A. Mroz (1987), "The Sensitivity of an Empirical Model of Married Women's Hours of Work to Economic and Statistical Assumptions"*, *Econometrica*, 55(4).
+
+-   MPL sobre la decisión de las mujeres casadas de trabajar fuera del hogar:
+
+$$
+\begin{aligned}
+P(inlf_i = 1 \mid \mathbf{x}_i) = \beta_0 &+ \beta_1 age_i + \beta_2 educ_i + \beta_3 exper_i + \beta_4 exper_i^2 \\
+&+ \beta_5 nwifeinc_i + \beta_6 kidslt6_i + \beta_7 kidsge6_i \qquad (M.2)
+\end{aligned}
+$$
+
+-   En forma de regresión: $inlf_i = \beta_0 + \dots + \beta_7 kidsge6_i + u_i$, estimada por MCO.
+
+::: fuente
+Ejemplo clásico de Wooldridge (2009) con los datos `MROZ`.
+:::
+
+#### Descripción de variables {.smaller}
+
+Donde:
+
+-   $inlf_i$: 1 si la mujer trabajó fuera del hogar en 1975 (horas \> 0), 0 si no
+-   $age$: edad de la mujer (años)
+-   $educ$: años de educación completados
+-   $exper$ y $exper^2$: años de experiencia laboral (y su cuadrado)
+-   $nwifeinc_i$: ingreso del hogar **no** generado por la esposa (miles de dólares anuales)
+-   $kidslt6_i$: número de hijos menores de 6 años
+-   $kidsge6_i$: número de hijos entre 6 y 18 años
+
+#### Los datos en R {.smaller}
+
+-   En R el conjunto de datos `MROZ.RAW` está en la librería **wooldridge**: <https://justinmshea.github.io/wooldridge/reference/mroz.html>
+
+```{r}
+#| echo: true
+#| label: data
+#| output-location: slide
+
+#Librerias
+if (!require(pacman, quietly = TRUE)) {install.packages('pacman')}
+library(pacman)
+p_load( 'wooldridge','tidyverse','modelsummary','skimr', 'dplyr', 'gtsummary')
+
+#Cargamos datos
+data("mroz")
+#Descripción
+skim(mroz)
+```
+
+#### Visualización de $y$: ¿cuántas mujeres participan? {.smaller}
+
+-   La muestra es de `r nrow(mroz)` mujeres casadas. El código de la izquierda es exactamente el que produce la gráfica:
+
+```{r}
+#| echo: true
+#| label: descriptivos
+#| output-location: column
+#| fig-width: 6
+#| fig-height: 6
+
+df_mroz <- mroz  |>
+  mutate(inlf_1 = factor(inlf, labels = c("No trabaja", "Trabaja")))
+
+ggplot(df_mroz, aes(x = inlf_1, fill = inlf_1)) +
+  geom_bar(alpha = 0.9) +
+  geom_text(stat = 'count',
+    aes(label = paste0(after_stat(count), "\n(",
+        round(100 * after_stat(count) /
+              sum(after_stat(count)), 1), "%)")),
+    vjust = 1.5, size = 7, colour = "white") +
+  scale_fill_manual(values = c(col_gris, col_azul)) +
+  labs(title = "Estado laboral de las mujeres",
+       x = "Estado laboral", y = "Número de mujeres") +
+  tema_unam() +
+  theme(legend.position = "none")
+```
+
+#### Visualización de los regresores por estado laboral {.smaller}
+
+-   ¿Cómo se distribuyen los regresores según el valor de la variable objetivo?
+
+```{r}
+#| echo: true
+#| label: descrip_x
+#| output-location: column
+#| fig-width: 8
+#| fig-height: 7
+
+df_boxplots <- df_mroz |>
+  select(inlf_1, nwifeinc, age, educ,
+         exper, kidslt6, kidsge6) |>
+  pivot_longer(cols = -inlf_1,
+               names_to = "variable",
+               values_to = "valor")
+
+ggplot(df_boxplots,
+       aes(x = inlf_1, y = valor, fill = inlf_1)) +
+  geom_boxplot(alpha = 0.8) +
+  facet_wrap(~variable, scales = "free_y", ncol = 3) +
+  scale_fill_manual(values = c(col_gris, col_azul)) +
+  labs(title = "Distribución de variables por estado laboral",
+       x = NULL, y = "Valor") +
+  tema_unam(17) +
+  theme(legend.position = "none")
+```
+
+#### Visualización del ingreso no generado por la esposa {.smaller}
+
+-   ¿Cómo se distribuye `nwifeinc` según la condición de empleo?
+
+```{r}
+#| echo: true
+#| label: descriptivos3
+#| fig-width: 10
+#| fig-height: 4.6
+
+ggplot(df_mroz, aes(x = nwifeinc, fill = inlf_1)) +
+  geom_density(alpha = 0.6, colour = NA) +
+  scale_fill_manual(values = c(col_gris, col_azul)) +
+  labs(title = "Distribución del ingreso no generado por la esposa",
+       subtitle = "Por estado laboral",
+       x = "Ingreso no-esposa (miles de dólares)", y = "Densidad",
+       fill = "Estado laboral") +
+  tema_unam()
+```
+
+#### Prueba de diferencia de medias {.smaller}
+
+-   Usamos una prueba $t$ para comprobar si la diferencia en `nwifeinc` entre quienes trabajan y quienes no es significativa:
+
+```{r}
+#| echo: true
+#| label: descriptivos4
+
+#prueba T
+prueba_t <- t.test(nwifeinc ~ inlf_1, data = df_mroz, var.equal = TRUE)
+prueba_t
+```
+
+-   Interpretación: $p =$ `r fmt(prueba_t$p.value, 4)` $< 0.05$ → hay una diferencia **estadísticamente significativa** de `r fmt(diff(rev(prueba_t$estimate)), 2)` mil dólares en el ingreso no generado por la esposa entre quienes no trabajan y quienes trabajan.
+
+#### Diagramas causales: vocabulario mínimo {.smaller}
+
+::: definicion
+**Diagrama causal (DAG):** representación del proceso generador de datos: **nodos** = variables; **flechas** = "causa a".
+:::
+
+-   **Camino (path):** cualquier ruta entre tratamiento y resultado siguiendo flechas (en cualquier dirección) sin repetir nodos.
+-   **Puerta delantera (front door):** todas las flechas salen del tratamiento → es el **efecto** que queremos.
+-   **Puerta trasera (back door):** al menos una flecha apunta **hacia** el tratamiento → explicación alternativa (confusión).
+-   **Controlar** por una variable es comparar personas con el **mismo valor** de esa variable (en una regresión, incluirla como regresor).
+-   Una variable que está en un camino puede cumplir **tres papeles** distintos: confusor, mediador o colisionador. Los vemos en la siguiente diapositiva.
+
+::: fuente
+Huntington-Klein, *The Effect*, cap. 6 (Causal Diagrams), cap. 7 (Drawing Causal Diagrams) y cap. 8 (Causal Paths and Closing Back Doors).
+:::
+
+#### Tres papeles de una variable: confusor, mediador y colisionador {.smaller}
+
+```{r}
+#| label: dag_roles
+#| echo: false
+#| fig-width: 13
+#| fig-height: 4.3
+
+d_conf <- dagitty('dag{
+  nwifeinc [pos="0,0"]
+  inlf     [pos="2,0"]
+  educ     [pos="1,1.1"]
+  educ -> nwifeinc
+  educ -> inlf
+  nwifeinc -> inlf
+}')
+d_med <- dagitty('dag{
+  kidslt6 [pos="0,0"]
+  inlf    [pos="2,0"]
+  exper   [pos="1,1.1"]
+  kidslt6 -> exper
+  exper -> inlf
+  kidslt6 -> inlf
+}')
+d_col <- dagitty('dag{
+  educ   [pos="0,1.1"]
+  hab    [pos="2,1.1"]
+  lwage  [pos="1,0"]
+  educ -> lwage
+  hab -> lwage
+}')
+
+p_conf <- dibuja_dag(d_conf, roles = c(nwifeinc = "Tratamiento", inlf = "Resultado", educ = "Confusor (se controla)"),
+                     titulo = "Confusor:  A ← C → B", tam_nodo = 22, tam_texto = 3.4)
+p_med  <- dibuja_dag(d_med, roles = c(kidslt6 = "Tratamiento", inlf = "Resultado", exper = "Mediador"),
+                     titulo = "Mediador:  A → M → B", tam_nodo = 22, tam_texto = 3.4)
+p_col  <- dibuja_dag(d_col, roles = c(educ = "Tratamiento", hab = "No observado", lwage = "Colisionador"),
+                     etiquetas = c(hab = "habilidad"),
+                     titulo = "Colisionador:  A → C ← B", tam_nodo = 22, tam_texto = 3.4)
+
+(p_conf + p_med + p_col) & theme(legend.position = "none")
+```
+
+-   **Confusor** (*confounder*): causa **a la vez** al tratamiento y al resultado. Ej.: `educ` afecta el ingreso del esposo (`nwifeinc`) y también la decisión de trabajar.
+-   **Mediador** (*mediator*): está **en el camino** del efecto: el tratamiento lo causa y él causa al resultado. Ej.: tener un hijo pequeño (`kidslt6`) reduce la experiencia acumulada (`exper`), y menos experiencia reduce la participación.
+-   **Colisionador** (*collider*): **recibe** dos flechas. Ej.: el salario (`lwage`) depende de la educación y de la habilidad; ambas "chocan" en el salario.
+
+#### ¿Controlar o no controlar? Depende del papel {.smaller}
+
+| Papel | Forma | Si controlo por la variable... | Decisión |
+|------------------|------------------|------------------|------------------|
+| **Confusor** | $A \leftarrow C \rightarrow B$ | **cierra** la puerta trasera: se elimina la asociación espuria | **Sí** controlar |
+| **Mediador** | $A \rightarrow M \rightarrow B$ | **bloquea** parte del efecto que queremos medir: queda sólo el efecto "directo" | **No** controlar (si buscamos el efecto **total**) |
+| **Colisionador** | $A \rightarrow C \leftarrow B$ | **abre** un camino que estaba cerrado: crea una asociación espuria entre $A$ y $B$ | **No** controlar ni seleccionar la muestra por $C$ |
+
+::: ojo
+**Intuición del colisionador:** si sólo miramos mujeres con el mismo salario, entre ellas las que tienen **menos** educación deben tener **más** habilidad para llegar a ese salario. Educación y habilidad aparecen correlacionadas **negativamente** aunque en la población no lo estén.
+:::
+
+-   Hasta aquí (`nwifeinc → inlf`) sólo hemos visto **confusores**; en los siguientes diagramas aparecen también mediadores y colisionadores.
+
+#### Colisionador: un ejemplo que se entiende sin econometría {.smaller}
+
+**Una empresa contrata a quien tiene buena educación *o* buena habilidad.** En la población, ambas características son **independientes**:
+
+| Perfil | Educación | Habilidad | ¿La contratan? |
+|:------:|:---------:|:---------:|:--------------:|
+|   1    |   Alta    |   Alta    |     **Sí**     |
+|   2    |   Alta    |   Baja    |     **Sí**     |
+|   3    |   Baja    |   Alta    |     **Sí**     |
+|   4    |   Baja    |   Baja    |       No       |
+
+-   **En toda la población:** entre quienes tienen educación alta, la mitad tiene habilidad alta; entre quienes tienen educación baja, **también** la mitad. **No hay relación.**
+
+-   **Sólo entre las contratadas:** si la educación es **baja**, **todas** tienen habilidad alta (si no, no estarían contratadas); si la educación es **alta**, sólo la mitad. Aparece una relación **negativa**.
+
+::: ojo
+La contratación es el **colisionador**: educación → contratación ← habilidad. **Mirar sólo a las contratadas es controlar por el colisionador** y crea una asociación que no existe en la población.
+:::
+
+::: notes
+Para explicarlo en clase: primero preguntar al grupo "¿creen que la educación y la habilidad están relacionadas en la población?" (en el ejemplo, no). Luego tachar el perfil 4 y preguntar de nuevo. Quien tiene poca educación y aun así fue contratada "tiene que" ser hábil: la contratación "explica" su caso, y eso es lo que genera la relación negativa. Es el mismo mecanismo de "los restaurantes con mala ubicación tienen mejor comida": si la ubicación es mala y el restaurante sigue abierto, la comida tiene que ser buena.
+:::
+
+#### Colisionador: verlo con datos simulados {.smaller}
+
+```{r}
+#| label: collider_sim
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4.6
+
+# Datos simulados (no son datos reales): educación y habilidad INDEPENDIENTES
+set.seed(2024)
+n_c    <- 1500
+educ_c <- rnorm(n_c)                              # educación (estandarizada)
+hab_c  <- rnorm(n_c)                              # habilidad (estandarizada)
+sal_c  <- educ_c + hab_c + rnorm(n_c, sd = 0.5)   # el salario depende de ambas: COLISIONADOR
+alto_c <- sal_c > quantile(sal_c, 0.6)            # nos quedamos con el 40% de salarios más altos
+
+df_c <- tibble(educ = educ_c, hab = hab_c, alto = alto_c)
+
+cor_todos <- cor(df_c$educ, df_c$hab)
+cor_alto  <- with(filter(df_c, alto), cor(educ, hab))
+pend_alto <- coef(lm(hab ~ educ, data = filter(df_c, alto)))[2]
+
+lim_c <- coord_cartesian(xlim = c(-3.5, 3.5), ylim = c(-3.5, 3.5))
+
+g_c1 <- ggplot(df_c, aes(educ, hab)) +
+  geom_point(colour = col_gris, alpha = 0.35, size = 1.8) +
+  geom_smooth(method = "lm", se = FALSE, colour = col_dorado, linewidth = 1.6) +
+  labs(title = "Toda la población",
+       subtitle = paste0("Correlación = ", fmt(cor_todos, 2)),
+       x = "Educación (estandarizada)", y = "Habilidad (estandarizada)") +
+  lim_c + tema_unam(16)
+
+g_c2 <- ggplot(df_c, aes(educ, hab)) +
+  geom_point(colour = col_gris, alpha = 0.15, size = 1.8) +
+  geom_point(data = filter(df_c, alto), colour = col_azul, alpha = 0.7, size = 1.8) +
+  geom_smooth(data = filter(df_c, alto), method = "lm", se = FALSE, colour = col_dorado, linewidth = 1.6) +
+  labs(title = "Sólo salarios altos (en azul)",
+       subtitle = paste0("Correlación = ", fmt(cor_alto, 2)),
+       x = "Educación (estandarizada)", y = NULL) +
+  lim_c + tema_unam(16)
+
+g_c1 + g_c2
+```
+
+-   Educación y habilidad se generaron **independientes**: correlación `r fmt(cor_todos, 2)` en toda la población.
+
+-   Al quedarnos **sólo con los salarios altos** (colisionador = salario), la correlación pasa a `r fmt(cor_alto, 2)`: entre quienes ganan mucho, el que estudió menos **tiene que** ser más hábil.
+
+-   En el contexto de Mroz: el salario `wage` **sólo se observa si la mujer trabaja**. Estimar la ecuación de salarios sólo con las trabajadoras es condicionar en un colisionador → **sesgo de selección** (Parte Heckman, clase de Tobit).
+
+::: idea
+**Regla práctica:** antes de agregar un control o filtrar la muestra, pregunta: ¿esta variable es **consecuencia** de dos cosas que me interesan? Si sí, es un colisionador: **déjala fuera**.
+:::
+
+#### ¿La diferencia de medias es un efecto causal? {.smaller}
+
+::::: columns
+::: {.column width="55%"}
+```{r}
+#| label: dag_ingreso
+#| echo: false
+#| fig-width: 7
+#| fig-height: 5.2
+
+dag_ingreso <- dagitty('dag{
+  nwifeinc [exposure, pos="0,0"]
+  inlf     [outcome,  pos="3,0"]
+  educ     [pos="1.5,1.5"]
+  U        [latent,   pos="1.5,-1.5"]
+  nwifeinc -> inlf
+  educ -> nwifeinc
+  educ -> inlf
+  U -> nwifeinc
+  U -> inlf
+}')
+
+dibuja_dag(dag_ingreso,
+           roles = c(nwifeinc = "Tratamiento", inlf = "Resultado",
+                     educ = "Confusor (se controla)", U = "No observado"),
+           titulo = "¿nwifeinc → inlf?")
+```
+:::
+
+::: {.column width="45%"}
+-   La prueba $t$ compara **todas** las razones por las que `nwifeinc` e `inlf` se mueven juntas.
+-   **Puerta trasera 1:** `nwifeinc ← educ → inlf` (emparejamiento selectivo: mujeres más educadas se casan con esposos de mayor ingreso y también trabajan más).
+-   **Puerta trasera 2:** `nwifeinc ← U → inlf` (p. ej. preferencias del hogar por la especialización, no observadas).
+:::
+:::::
+
+::: ojo
+**Ojo:** "estadísticamente significativa" $\neq$ "causal". La diferencia de medias es una **asociación**. Además, si el esposo trabaja más *porque* la esposa no trabaja, hay causalidad inversa (un ciclo). Huntington-Klein recomienda romper los ciclos con el tiempo (ingreso **previo**).
+:::
+
+#### Pregunta causal: ¿tener hijos pequeños reduce la participación? {.smaller}
+
+```{r}
+#| label: dag_kids
+#| echo: false
+#| fig-width: 11
+#| fig-height: 5.6
+
+dag_kids <- dagitty('dag{
+  kidslt6  [exposure, pos="0,0"]
+  inlf     [outcome,  pos="4,0"]
+  age      [pos="1,1.6"]
+  educ     [pos="2,2.1"]
+  nwifeinc [pos="3,1.6"]
+  exper    [pos="2,-0.9"]
+  U        [latent,   pos="2,-2.1"]
+  age -> kidslt6
+  age -> inlf
+  educ -> kidslt6
+  educ -> inlf
+  educ -> nwifeinc
+  nwifeinc -> kidslt6
+  nwifeinc -> inlf
+  kidslt6 -> inlf
+  kidslt6 -> exper
+  exper -> inlf
+  U -> kidslt6
+  U -> exper
+  U -> inlf
+}')
+
+dibuja_dag(dag_kids,
+           roles = c(kidslt6 = "Tratamiento", inlf = "Resultado",
+                     age = "Confusor (se controla)", educ = "Confusor (se controla)",
+                     nwifeinc = "Confusor (se controla)", U = "No observado",
+                     exper = "Mediador y colisionador"),
+           titulo = "DAG: hijos menores de 6 años → participación laboral",
+           subtitulo = "U = preferencias por trabajo/familia (no observadas). Líneas punteadas: caminos por U")
+```
+
+-   **Confusores observados** (`age`, `educ`, `nwifeinc`): afectan la fecundidad *y* la decisión de trabajar → se controlan.
+-   `exper` es **mediador** (`kidslt6 → exper → inlf`) y **colisionador** (`kidslt6 → exper ← U`).
+
+#### ¿Qué controlar? Que lo decida el DAG (R) {.smaller}
+
+```{r}
+#| label: dag_kids_ajuste
+#| echo: true
+
+# ¿Existe un conjunto de controles observados que cierre todas las puertas traseras?
+conj <- adjustmentSets(dag_kids, exposure = "kidslt6", outcome = "inlf")
+if (length(conj) == 0) cat("Ninguno: con U no observada el efecto NO está identificado\n")
+
+# Si pudiéramos medir U (supuesto fuerte), sí habría un conjunto de ajuste:
+dag_kids_sinU <- dagitty(gsub("latent,", "", as.character(dag_kids), fixed = TRUE))
+adjustmentSets(dag_kids_sinU, exposure = "kidslt6", outcome = "inlf")
+
+# Caminos que siguen abiertos si controlamos como en M.2 (incluye exper)
+paths(dag_kids, "kidslt6", "inlf", Z = c("age", "educ", "nwifeinc", "exper")) |>
+  as_tibble() |> filter(open)
+```
+
+#### Supuesto de identificación para leer el MPL como causal {.smaller}
+
+::: definicion
+**Independencia condicional (selección en observables):** una vez que controlamos por `age`, `educ` y `nwifeinc`, no queda ninguna puerta trasera abierta entre `kidslt6` e `inlf` (no existe $U$, o $U$ no afecta a ambas).
+:::
+
+-   Si el supuesto es **falso** (es lo más probable: preferencias, salud, normas de género), $\hat\beta_6$ mezcla el efecto de los hijos con el de $U$ → es una **asociación condicional**.
+-   **Controlar por `exper`** (como en M.2) tiene costo doble: (i) bloquea el canal `kidslt6 → exper → inlf`; (ii) abre el camino `kidslt6 → exper ← U → inlf`.
+-   Estrategias que buscan romper la puerta trasera por $U$ usan variación "casi aleatoria" en el número de hijos (p. ej. gemelos o el sexo de los primeros hijos, Angrist & Evans, 1998).
+
+::: ojo
+**Ojo:** nada de esto depende de si usamos MPL, probit o logit. **La forma funcional no resuelve la identificación.**
+:::
+
+#### Otra pregunta, otro DAG: ¿la educación aumenta la participación? {.smaller}
+
+::::: columns
+::: {.column width="58%"}
+```{r}
+#| label: dag_educ
+#| echo: false
+#| fig-width: 8
+#| fig-height: 6.2
+
+dag_educ <- dagitty('dag{
+  educ     [exposure, pos="0,0"]
+  inlf     [outcome,  pos="4,0"]
+  age      [pos="2,3.4"]
+  exper    [pos="1.4,1.5"]
+  kidslt6  [pos="2,0.6"]
+  nwifeinc [pos="2.6,1.5"]
+  lwage    [pos="4,-1.9"]
+  U        [latent,   pos="1.3,-1.9"]
+  age -> educ
+  age -> inlf
+  educ -> exper
+  exper -> inlf
+  educ -> kidslt6
+  kidslt6 -> inlf
+  educ -> nwifeinc
+  nwifeinc -> inlf
+  educ -> inlf
+  educ -> lwage
+  inlf -> lwage
+  U -> educ
+  U -> inlf
+  U -> lwage
+}')
+
+dibuja_dag(dag_educ,
+           roles = c(educ = "Tratamiento", inlf = "Resultado",
+                     age = "Confusor (se controla)", U = "No observado",
+                     exper = "Mediador", kidslt6 = "Mediador", nwifeinc = "Mediador",
+                     lwage = "Colisionador"),
+           titulo = "DAG: educación → participación",
+           subtitulo = "U = habilidad / entorno familiar",
+           tam_nodo = 22, tam_texto = 4)
+```
+:::
+
+::: {.column width="42%"}
+-   **Mediadores** (`exper`, `kidslt6`, `nwifeinc`): la educación actúa *a través* de ellos. Si los controlamos, $\hat\beta_2$ deja de ser el efecto **total** y se vuelve un efecto "directo" (bad controls).
+-   **Colisionador** `lwage`: el salario sólo se observa si la mujer trabaja (`inlf → lwage`). Usar sólo trabajadoras o controlar por el salario **abre** caminos espurios → **sesgo de selección** (tema de Heckman).
+-   `U` (habilidad) es una puerta trasera abierta: sin variación exógena en `educ`, $\hat\beta_2$ es asociación.
+:::
+:::::
+
+::: fuente
+Huntington-Klein, *The Effect*, caps. 6–8; sobre "malos controles" véase Angrist & Pischke (2009).
+:::
+
+#### Estimación del MPL (M.2) en R {.smaller}
+
+-   Estimación en R del MPL especificado en (M.2):
+
+```{r}
+#| echo: true
+#| label: MPI
+
+modelo_mpl <- lm(inlf ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6, data = mroz)
+
+summary(modelo_mpl)
+```
+
+```{r}
+#| label: MPL_numeros
+#| include: false
+
+b_mpl <- coef(modelo_mpl)
+ct_mpl_rob <- coeftest(modelo_mpl, vcov = vcovHC(modelo_mpl, type = "HC1"))
+exper_star <- -b_mpl["exper"] / (2 * b_mpl["I(exper^2)"])
+exper_media <- mean(mroz$exper)
+efecto_exper_media <- b_mpl["exper"] + 2 * b_mpl["I(exper^2)"] * exper_media
+```
+
+#### Interpretación del MPL {.smaller}
+
+-   Cada $\hat\beta_j$ es el **efecto parcial** de $x_j$ sobre $P(inlf = 1)$; multiplicado por 100 → puntos porcentuales (pp). EE robustos (HC1) entre paréntesis.
+
+```{r}
+#| label: MPL_tabla_interp
+#| echo: false
+
+rob <- function(v) paste0(fmt(ct_mpl_rob[v, 1], 4), " (", fmt(ct_mpl_rob[v, 2], 4), ")")
+tibble(
+  Variable = c("`age`", "`educ`", "`exper`", "`nwifeinc`", "`kidslt6`", "`kidsge6`"),
+  `Coef. (EE rob.)` = c(rob("age"), rob("educ"), rob("exper"), rob("nwifeinc"), rob("kidslt6"), rob("kidsge6")),
+  `Interpretación (asociación condicional)` = c(
+    paste0("Un año más de edad: ", pp(b_mpl["age"]), " pp en la probabilidad de trabajar."),
+    paste0("Un año más de educación: +", pp(b_mpl["educ"]), " pp."),
+    paste0("Efecto decreciente: en la experiencia media (", fmt(exper_media, 1), " años) un año más se asocia con +", pp(efecto_exper_media), " pp."),
+    paste0("10 mil dólares más de ingreso no laboral de la esposa: ", pp(10 * b_mpl["nwifeinc"]), " pp (la variable está en miles)."),
+    paste0("Un hijo menor de 6 años adicional: ", pp(b_mpl["kidslt6"]), " pp."),
+    paste0("Un hijo de 6 a 18 años adicional: +", pp(b_mpl["kidsge6"]), " pp, no significativo (p = ", fmt(ct_mpl_rob["kidsge6", 4], 2), ").")
+  )) |>
+  kable(align = "lll")
+```
+
+::: ojo
+**Ojo:** el lenguaje es de **asociación** ("se asocia con"). Para decir "causa" necesitamos el supuesto de independencia condicional del DAG.
+:::
+
+#### Interpretación de la experiencia: rendimientos decrecientes {.smaller}
+
+-   El coeficiente de $exper^2$ es negativo: el efecto marginal **disminuye con la experiencia**.
+
+$$\frac{\partial P(inlf = 1\mid\mathbf{x})}{\partial exper} = \beta_3 + 2\beta_4 \cdot exper = 0 \quad\Rightarrow\quad exper^{*} = -\frac{\beta_3}{2\beta_4}$$
+
+-   Con las estimaciones:
+
+$$exper^{*} = -\frac{`r fmt(b_mpl["exper"], 4)`}{2(`r fmt(b_mpl["I(exper^2)"], 6)`)} = `r fmt(exper_star, 1)` \text{ años}$$
+
+-   La probabilidad de participar crece con la experiencia hasta unos `r fmt(exper_star, 0)` años y luego disminuye; sólo `r pp(mean(mroz$exper > exper_star))`% de la muestra está por encima de ese punto.
+
+#### Interpretación del intercepto {.smaller}
+
+-   Se estimó $\hat\beta_0 =$ `r fmt(b_mpl["(Intercept)"], 3)`.
+
+-   Formalmente es la probabilidad predicha de que una mujer trabaje cuando **todas** las variables explicativas valen cero.
+
+::: ojo
+**Ojo:** en la muestra la edad mínima es `r min(mroz$age)` años y la educación mínima `r min(mroz$educ)` años: una mujer con `age = 0` y `educ = 0` no existe. El intercepto es un **ancla** de la recta, no una cantidad con interpretación económica.
+:::
+
+#### Rango de predicción: probabilidades imposibles {.smaller}
+
+::::: columns
+::: {.column width="40%"}
+```{r}
+#| echo: true
+#| label: MPI_range
+
+preds <- predict(modelo_mpl)
+
+out_range <- mean(preds < 0 | preds > 1)
+
+print(out_range*100)
+```
+
+-   `r pp(out_range)`% de las predicciones del MPL caen **fuera** de $[0,1]$ (mínimo `r fmt(min(preds), 3)`, máximo `r fmt(max(preds), 3)`).
+:::
+
+::: {.column width="60%"}
+```{r}
+#| label: MPI_range_plot
+#| echo: false
+#| fig-width: 7.5
+#| fig-height: 5.5
+
+tibble(p_hat = preds) |>
+  mutate(fuera = ifelse(p_hat < 0 | p_hat > 1, "Fuera de [0,1]", "Dentro de [0,1]")) |>
+  ggplot(aes(p_hat, fill = fuera)) +
+  annotate("rect", xmin = -Inf, xmax = 0, ymin = -Inf, ymax = Inf, fill = col_dorado, alpha = 0.25) +
+  annotate("rect", xmin = 1, xmax = Inf, ymin = -Inf, ymax = Inf, fill = col_dorado, alpha = 0.25) +
+  geom_histogram(binwidth = 0.05, boundary = 0, colour = "white") +
+  geom_vline(xintercept = c(0, 1), linetype = "dashed", colour = "grey30") +
+  scale_fill_manual(values = c("Dentro de [0,1]" = col_azul, "Fuera de [0,1]" = col_dorado), name = NULL) +
+  labs(title = "Probabilidades predichas por el MPL",
+       x = "P(inlf = 1 | x) predicha", y = "Número de mujeres") +
+  tema_unam(16)
+```
+:::
+:::::
+
+#### Diagnóstico: heterocedasticidad del MPL {.smaller}
+
+```{r}
+#| label: MPI_diag
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5
+
+df_res <- tibble(ajustado = fitted(modelo_mpl), residuo = resid(modelo_mpl),
+                 inlf = factor(mroz$inlf, labels = c("inlf = 0", "inlf = 1")))
+
+g_res <- ggplot(df_res, aes(ajustado, residuo, colour = inlf)) +
+  geom_hline(yintercept = 0, colour = "grey50") +
+  geom_point(alpha = 0.6, size = 2) +
+  scale_colour_manual(values = c(col_gris, col_azul), name = NULL) +
+  labs(title = "Residuos vs valores ajustados",
+       subtitle = "Dos rectas: û = 1 − p̂ (si y = 1) y û = −p̂ (si y = 0)",
+       x = "Valor ajustado (p̂)", y = "Residuo") +
+  tema_unam(16)
+
+g_var <- tibble(p = seq(0, 1, 0.01)) |>
+  ggplot(aes(p, p * (1 - p))) +
+  geom_line(colour = col_azul, linewidth = 1.5) +
+  geom_rug(data = filter(df_res, ajustado >= 0, ajustado <= 1), aes(x = ajustado), inherit.aes = FALSE,
+           colour = col_dorado, alpha = 0.5) +
+  labs(title = "Var(y | x) = p(x)[1 − p(x)]",
+       subtitle = "Máxima en p = 0.5; en dorado, los p̂ de la muestra",
+       x = "p(x)", y = "Varianza condicional") +
+  tema_unam(16)
+
+g_res + g_var
+```
+
+-   Ideal en MCO: nube aleatoria alrededor de 0. Con $y$ binaria el patrón de **bandas** es inevitable y la varianza cambia con $\mathbf{x}$ → **heterocedasticidad por construcción**. (En base R: `plot(modelo_mpl, which = 1)`.)
+
+#### Remedio: errores estándar robustos {.smaller}
+
+-   La heterocedasticidad **no sesga** $\hat{\boldsymbol\beta}$, pero invalida los EE usuales → usar EE **robustos** (Wooldridge, 2010, cap. 15).
+
+```{r}
+#| echo: true
+#| label: MPL_robustos
+
+p_load(sandwich, lmtest)
+ee_robustos <- coeftest(modelo_mpl, vcov = vcovHC(modelo_mpl, type = "HC1"))
+```
+
+```{r}
+#| label: MPL_robustos_tabla
+#| echo: false
+
+ct_clas <- coeftest(modelo_mpl)
+tibble(Variable = rownames(ct_clas),
+       `Coef.` = ct_clas[, 1],
+       `EE clásico` = ct_clas[, 2],
+       `EE robusto (HC1)` = ee_robustos[, 2],
+       `Razón rob./clás.` = ee_robustos[, 2] / ct_clas[, 2]) |>
+  kable(digits = c(0, 4, 4, 4, 2), align = "lrrrr")
+```
+
+#### Diagnóstico: gráfico Q-Q de los residuos {.smaller}
+
+:::::: columns
+:::: {.column width="45%"}
+-   Ideal en MCO clásico: residuos sobre la diagonal → **normalidad de los errores**.
+-   Problemas típicos: forma de "S" (colas ligeras), curvatura (asimetría), puntos extremos (colas pesadas).
+
+::: ojo
+**Ojo:** en el MPL el error $u$ sólo puede tomar dos valores para cada $\mathbf{x}$ ($1-p(\mathbf{x})$ o $-p(\mathbf{x})$): **nunca es normal**. La inferencia descansa en muestras grandes (TLC) + EE robustos, no en normalidad.
+:::
+::::
+
+::: {.column width="55%"}
+```{r}
+#| echo: true
+#| label: MPI_diag1
+#| fig-width: 6.5
+#| fig-height: 5.5
+
+plot(modelo_mpl, which = 2, main = "Gráfico Q-Q de los residuos")
+```
+:::
+::::::
+
+#### Diagnóstico: colinealidad (VIF) {.smaller}
+
+-   **VIF** (*Variance Inflation Factor*). Ideal: VIF \< 5 (o 10 como límite laxo) → no hay multicolinealidad severa.
+
+```{r}
+#| echo: true
+#| label: MPI_diag2
+
+p_load('car')
+
+vif( modelo_mpl)
+```
+
+::: ojo
+**Ojo:** `exper` y `exper^2` tienen VIF altos **por construcción** (una es función de la otra). No es un problema que haya que "resolver" eliminando variables: el efecto de la experiencia se lee con ambos términos juntos.
+:::
+
+#### Regresor binario en el MPL {.smaller}
+
+-   ¿Qué sucede cuando agregamos una variable explicativa binaria (`city` = 1 si vive en área metropolitana)?
+
+```{r}
+#| echo: true
+#| label: MPI_bin
+
+modelo_mpl_bi <- lm(inlf ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6 + city, data = mroz)
+
+coeftest(modelo_mpl_bi, vcov = vcovHC(modelo_mpl_bi, type = "HC1"))["city", ]
+```
+
+-   El coeficiente es la **diferencia en la probabilidad** entre las dos categorías, *ceteris paribus*.
+-   Interpretación: las mujeres de áreas metropolitanas tienen una probabilidad de participar `r pp(abs(coef(modelo_mpl_bi)["city"]), 2)` pp `r ifelse(coef(modelo_mpl_bi)["city"] < 0, "menor", "mayor")` que las que no viven en ellas, manteniendo lo demás constante; la diferencia **no es estadísticamente significativa** (p = `r fmt(coeftest(modelo_mpl_bi, vcov = vcovHC(modelo_mpl_bi, type = "HC1"))["city", 4], 2)`).
+
+#### Conclusión sobre el MPL {.smaller}
+
+-   El **MPL** es fácil de estimar con MCO y sus coeficientes se leen directamente en pp, pero:
+
+    -   Puede predecir valores fuera del intervalo $[0, 1]$
+    -   Es **heterocedástico por construcción**: $\text{Var}(y\mid\mathbf{x}) = p(\mathbf{x})[1-p(\mathbf{x})]$ → usar EE robustos
+    -   Impone un efecto marginal constante: no modela la no linealidad de la probabilidad
+
+-   Alternativa: una forma funcional $G(\cdot)$ que garantice que la probabilidad predicha esté entre 0 y 1 → **Logit y Probit**.
+
+## IV. Modelos índice: Probit y Logit {.seccion background-color="#303864"}
+
+Una función $G(\cdot)$ que "dobla" la recta para quedarse en $[0,1]$
+
+#### Modelo índice {.smaller}
+
+-   Para que la probabilidad de respuesta esté siempre en $(0,1)$ para todo $\mathbf{x}$, usamos el **modelo índice**:
+
+$$P(y = 1 \mid \mathbf{x}) = G(\mathbf{x}\boldsymbol{\beta}) \equiv p(\mathbf{x}) \qquad (m.índice)$$
+
+-   La probabilidad de respuesta depende de $\mathbf{x}$ **sólo** a través del índice:
+
+$$\mathbf{x}\boldsymbol{\beta} = \beta_1 + \beta_2 x_2 + \dots + \beta_K x_K$$
+
+-   Notación de Wooldridge (2010): $\mathbf{x}$ es $1 \times K$ con $x_1 \equiv 1$. Si $\mathbf{x}$ no incluye la constante, se escribe equivalentemente $G(\beta_0 + \mathbf{x}\boldsymbol\beta)$ (Wooldridge, 2009).
+
+::: fuente
+Wooldridge (2010), cap. 15.
+:::
+
+#### La función $G(\cdot)$ {.smaller}
+
+-   $G(\cdot)$ convierte el índice $\mathbf{x}\boldsymbol{\beta}$ (que puede ser cualquier número real) en una probabilidad.
+
+-   En la mayoría de las aplicaciones $G$ es una **función de distribución acumulada** (cdf):
+
+$$0 < G(z) < 1 \quad \text{para todo } z \in \mathbb{R}$$
+
+-   Por eso $G(\mathbf{x}\boldsymbol\beta)$ es siempre una **probabilidad válida**.
+
+-   El MPL es el caso particular $G(z) = z$, que **no** cumple esta propiedad.
+
+#### Variable latente: de dónde sale $G(\cdot)$ {.smaller}
+
+-   Suponemos que detrás de la decisión binaria observada hay una variable continua **no observada** $y^*$:
+
+$$
+y^* = \mathbf{x} \boldsymbol{\beta} + e, \qquad y = 1[y^* > 0]
+$$
+
+-   $y^*$ es una **variable latente**: utilidad neta, deseo, propensión o decisión interna (p. ej. salario ofrecido − salario de reserva).
+
+-   $1[\cdot]$ es la función indicadora: vale 1 si el evento entre corchetes ocurre y 0 si no.
+
+-   Supuestos sobre $e$: **continuamente distribuido**, **independiente de** $\mathbf{x}$ y con **distribución simétrica alrededor de 0**.
+
+::: fuente
+Wooldridge (2010), cap. 15.
+:::
+
+#### Variable latente como diagrama {.smaller}
+
+::::: columns
+::: {.column width="50%"}
+```{r}
+#| label: dag_latente
+#| echo: false
+#| fig-width: 6.5
+#| fig-height: 4.8
+
+dag_latente <- dagitty('dag{
+  x     [exposure, pos="0,0"]
+  ystar [latent,   pos="1.5,0"]
+  e     [latent,   pos="1.5,-1.2"]
+  y     [outcome,  pos="3,0"]
+  x -> ystar
+  e -> ystar
+  ystar -> y
+}')
+
+dibuja_dag(dag_latente,
+           roles = c(x = "Tratamiento", ystar = "No observado", e = "No observado", y = "Resultado"),
+           etiquetas = c(ystar = "y*"),
+           titulo = "Modelo de variable latente")
+```
+:::
+
+::: {.column width="50%"}
+-   En la simulación del inicio, $x$ se fijó **por diseño** e $e$ es independiente de $x$: no hay puertas traseras.
+-   Por eso ahí el efecto de $x$ sobre $P(y=1\mid x)$ es **causal por construcción**.
+-   En datos observacionales (Mroz) la independencia entre $e$ y $\mathbf{x}$ es justamente el **supuesto de identificación** que discutimos con los DAGs.
+:::
+:::::
+
+::: ojo
+**Ojo:** "$e$ independiente de $\mathbf{x}$" es un supuesto **causal**, no sólo estadístico: equivale a que no haya puertas traseras abiertas hacia $y^*$.
+:::
+
+#### Derivación de la probabilidad de respuesta {.smaller}
+
+-   Si se cumplen los supuestos sobre $e$, la probabilidad de respuesta es:
+
+$$\mathbb{P}(y = 1 \mid \mathbf{x}) = \mathbb{P}(y^* > 0 \mid \mathbf{x}) = \mathbb{P}(\mathbf{x}\boldsymbol{\beta} + e > 0 \mid \mathbf{x}) = \mathbb{P}(e > -\mathbf{x}\boldsymbol{\beta} \mid \mathbf{x})$$
+
+-   Como $e$ tiene función de distribución acumulada $G(\cdot)$ y es independiente de $\mathbf{x}$:
+
+$$\mathbb{P}(e > -\mathbf{x}\boldsymbol{\beta} \mid \mathbf{x}) = 1 - G(-\mathbf{x}\boldsymbol{\beta})$$
+
+-   Por **simetría** de $e$ alrededor de 0, $1 - G(-z) = G(z)$:
+
+$$1 - G(-\mathbf{x}\boldsymbol{\beta}) = G(\mathbf{x}\boldsymbol{\beta})$$
+
+-   La probabilidad de que $e$ sea mayor que $-\mathbf{x}\boldsymbol\beta$ es igual a la de que sea menor que $\mathbf{x}\boldsymbol\beta$.
+
+#### Fórmula general: probit y logit {.smaller}
+
+$$\mathbb{P}(y = 1 \mid \mathbf{x})  = G(\mathbf{x}\boldsymbol{\beta})$$
+
+Donde $G$ es una función acumulada simétrica; dos casos particulares:
+
+-   **Probit** ($e \sim \mathcal{N}(0,1)$):
+
+$$G(z) = \Phi(z) = \int_{-\infty}^{z} \phi(v) \, dv$$
+
+-   **Logit** ($e \sim$ Logística estándar):
+
+$$
+G(z)= \Lambda(z) = \frac{e^z}{1 + e^z} = \frac{1}{1 + e^{-z}}
+$$
+
+#### Curva logística vs normal acumulada {.smaller}
+
+```{r}
+#| label: cdf_comparacion
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5
+
+df_g <- tibble(z = seq(-5, 5, 0.01)) |>
+  mutate(`Probit: Φ(z)` = pnorm(z), `Logit: Λ(z)` = plogis(z),
+         `Probit: φ(z)` = dnorm(z), `Logit: λ(z)` = dlogis(z))
+
+g_cdf <- df_g |>
+  select(z, `Probit: Φ(z)`, `Logit: Λ(z)`) |>
+  pivot_longer(-z, names_to = "funcion", values_to = "G") |>
+  ggplot(aes(z, G, colour = funcion)) +
+  geom_hline(yintercept = c(0, 1), colour = "grey60", linewidth = 0.3) +
+  geom_line(linewidth = 1.5) +
+  scale_colour_manual(values = c(col_azul, col_dorado), name = NULL) +
+  labs(title = "G(z): la probabilidad", x = "Índice z = xβ", y = "G(z)") +
+  tema_unam(16)
+
+g_pdf <- df_g |>
+  select(z, `Probit: φ(z)`, `Logit: λ(z)`) |>
+  pivot_longer(-z, names_to = "funcion", values_to = "g") |>
+  ggplot(aes(z, g, colour = funcion)) +
+  geom_line(linewidth = 1.5) +
+  annotate("text", x = 0, y = 0.43, label = "φ(0) ≈ 0.40;  λ(0) = 0.25", size = 5) +
+  scale_colour_manual(values = c(col_azul, col_dorado), name = NULL) +
+  labs(title = "g(z) = G'(z): la pendiente", x = "Índice z = xβ", y = "g(z)") +
+  tema_unam(16)
+
+g_cdf + g_pdf
+```
+
+-   Ambas son simétricas y en forma de "S"; la logística tiene **colas más pesadas** (varianza $\pi^2/3$ vs 1).
+-   La pendiente $g(z)$ es máxima en $z = 0$, es decir, cuando $p(\mathbf{x}) = 0.5$: ahí un cambio en $x_j$ mueve más la probabilidad.
+
+#### El modelo Probit {.smaller}
+
+-   El modelo **Probit** es el caso particular:
+
+$$P(y = 1 \mid \mathbf{x}) = \Phi(\mathbf{x}\boldsymbol\beta) \qquad (m.probit)$$
+
+Donde la cdf normal estándar es:
+
+$$\Phi(z) = \int_{-\infty}^{z} \phi(v) \, dv$$
+
+-   y su densidad normal estándar:
+
+$$\phi(v) = \frac{1}{\sqrt{2\pi}} e^{-v^2/2}$$
+
+## V. Estimación por máxima verosimilitud {.seccion background-color="#303864"}
+
+¿Qué valores de $\boldsymbol\beta$ hacen más probable la muestra que observamos?
+
+#### Probit: punto de partida {.smaller}
+
+**¿Cómo se estima el modelo Probit?** Por máxima verosimilitud condicional (*CMLE*).
+
+Partimos de:
+
+$$y_i^* = \mathbf{x}_i \boldsymbol{\beta} + e_i, \quad e_i \mid \mathbf{x}_i \sim \mathcal{N}(0,1)$$
+
+-   Dado que $y_i$ toma dos valores:
+
+$$\mathbb{P}(y_i = 1 \mid \mathbf{x}_i) =  \Phi(\mathbf{x}_i \boldsymbol{\beta})$$
+
+$$\mathbb{P}(y_i = 0 \mid \mathbf{x}_i) = 1 - \Phi(\mathbf{x}_i \boldsymbol{\beta})$$
+
+#### Probit: densidad de $y_i$ dado $\mathbf{x}_i$ {.smaller}
+
+-   Suponemos $N$ observaciones independientes e idénticamente distribuidas (i.i.d.).
+
+-   La función de probabilidad de $y_i$ dado $\mathbf{x}_i$ se escribe en **una sola** expresión:
+
+$$ f(y_i\mid\mathbf{x}_i;\boldsymbol{\beta}) =  \left[\underbrace{\Phi(\mathbf{x}_i \boldsymbol{\beta})}_{P(y_i=1|\mathbf{x}_i)}\right]^{y_i} \left[\underbrace{1 - \Phi(\mathbf{x}_i \boldsymbol{\beta})}_{P(y_i=0|\mathbf{x}_i)} \right]^{1 - y_i}, \qquad y_i \in \{0,1\}$$
+
+::: idea
+**Truco:** si $y_i = 1$ el segundo factor queda elevado a 0 (vale 1) y sobrevive $\Phi(\mathbf{x}_i\boldsymbol\beta)$; si $y_i = 0$ sobrevive $1-\Phi(\mathbf{x}_i\boldsymbol\beta)$.
+:::
+
+#### Probit: Paso 1, la verosimilitud {.smaller}
+
+-   **Paso 1.** La verosimilitud de la muestra es el producto de las probabilidades individuales:
+
+$$L(\boldsymbol{\beta}) = \prod_{i=1}^N \left[\Phi(\mathbf{x}_i \boldsymbol{\beta})\right]^{y_i} \left[1 - \Phi(\mathbf{x}_i \boldsymbol{\beta})\right]^{1 - y_i}$$
+
+-   La **verosimilitud** mide qué tan probable es observar la muestra que tenemos, dadas las variables explicativas y un valor de $\boldsymbol\beta$.
+
+-   El objetivo de *CMLE* es encontrar los parámetros $\boldsymbol\beta$ que hacen más probable (verosímil) haber observado nuestros datos.
+
+#### Probit: Paso 2, la log-verosimilitud {.smaller}
+
+-   **Paso 2.** Para simplificar matemática y computacionalmente, tomamos logaritmos: $\ell(\boldsymbol{\beta}) = \log L(\boldsymbol{\beta})$. El producto se vuelve suma:
+
+$$\ell(\boldsymbol{\beta}) = \sum_{i=1}^N \ell_i(\boldsymbol\beta) = \sum_{i=1}^N \left\{ y_i \log \left[\Phi(\mathbf{x}_i \boldsymbol{\beta}) \right] + (1 - y_i) \log \left[1 - \Phi(\mathbf{x}_i \boldsymbol{\beta}) \right] \right\}$$
+
+-   Como $\log$ es creciente, maximizar $\ell(\boldsymbol\beta)$ equivale a maximizar $L(\boldsymbol\beta)$.
+
+::: fuente
+Wooldridge (2010), cap. 15.
+:::
+
+#### Probit: Paso 3, maximizar {.smaller}
+
+-   **Paso 3.** Estimación de $\boldsymbol{\beta}$:
+
+$$\hat{\boldsymbol{\beta}} = \arg \max_{\boldsymbol{\beta}} \ell(\boldsymbol{\beta})$$
+
+-   No hay solución analítica: se resuelve por **optimización numérica** (Newton-Raphson, BFGS (Broyden–Fletcher–Goldfarb–Shanno), Fisher scoring).
+
+-   Todos buscan el valor de $\boldsymbol{\beta}$ que **maximiza la log-verosimilitud** resolviendo la condición de primer orden $\partial \ell(\boldsymbol\beta)/\partial\boldsymbol\beta = \mathbf{0}$:
+
+| Método | Usa Hessiana exacta | Usa gradiente | Aproxima la Hessiana | Comentario |
+|---------------|---------------|---------------|---------------|---------------|
+| Newton-Raphson | Sí | Sí | No | Útil si la Hessiana es fácil |
+| BFGS | No | Sí | Sí | Muy usado |
+| Fisher scoring | Usa su esperanza | Sí | Sí (esperanza) | Muy usado en GLM (`glm()`) |
+
+#### Intuición gráfica: la log-verosimilitud tiene un máximo {.smaller}
+
+```{r}
+#| label: loglik_toy
+#| echo: false
+#| fig-width: 11
+#| fig-height: 4.8
+
+# Logit con los 10 datos del ejemplo básico
+# Datos del ejemplo básico (se redefinen aquí para que el bloque sea autocontenido)
+x_toy <- c(2, 3, 5, 4, 7, 8, 9, 6, 10, 11)
+y_toy <- c(0, 0, 1, 0, 1, 1, 1, 0, 1, 1)
+
+logit_toy <- glm(y_toy ~ x_toy, family = binomial(link = "logit"))
+b0_hat <- unname(coef(logit_toy)[1]); b1_hat <- unname(coef(logit_toy)[2])
+
+loglik_logit <- function(b0, b1) {
+  z <- b0 + b1 * x_toy
+  sum(y_toy * plogis(z, log.p = TRUE) + (1 - y_toy) * plogis(z, lower.tail = FALSE, log.p = TRUE))
+}
+
+tibble(b1 = seq(-0.3, 2.5, 0.005)) |>
+  mutate(ll = map_dbl(b1, \(b) loglik_logit(b0_hat, b))) |>
+  ggplot(aes(b1, ll)) +
+  geom_line(colour = col_azul, linewidth = 1.5) +
+  geom_vline(xintercept = b1_hat, colour = col_dorado, linewidth = 1.2, linetype = "dashed") +
+  annotate("label", x = b1_hat + 0.4, y = as.numeric(logLik(logit_toy)) - 12,
+           label = paste0("MV: beta1 = ", fmt(b1_hat, 3)), size = 5, fill = col_dorado) +
+  labs(title = "Log-verosimilitud del logit (ejemplo básico de 10 datos)",
+       subtitle = "Moviendo beta1 con beta0 fijo en su estimación de MV",
+       x = expression(beta[1]), y = expression(l(beta))) +
+  tema_unam(16)
+```
+
+-   Con los mismos 10 datos del MPL, el logit estima $\hat\beta_1 =$ `r fmt(b1_hat, 3)`: el valor que hace **más probable** la muestra. `glm()` encuentra ese máximo iterando.
+
+#### Logit: el modelo {.smaller}
+
+-   Si $e_i \sim \text{Logística}(0,1)$, la forma particular del modelo índice es:
+
+$$
+\mathbb{P}(y_i = 1 \mid \mathbf{x}_i) = G(\mathbf{x}_i \boldsymbol{\beta})= \Lambda(\mathbf{x}_i \boldsymbol{\beta}) = \frac{1}{1 + e^{-\mathbf{x}_i \boldsymbol{\beta}}} = \frac{e^{\mathbf{x}_i \boldsymbol{\beta}}}{1 + e^{\mathbf{x}_i \boldsymbol{\beta}}}
+$$
+
+$$
+\mathbb{P}(y_i = 0 \mid \mathbf{x}_i) = 1 - \Lambda(\mathbf{x}_i \boldsymbol{\beta}) = \frac{e^{-\mathbf{x}_i \boldsymbol{\beta}}}{1 + e^{-\mathbf{x}_i \boldsymbol{\beta}}} = \frac{1}{1 + e^{\mathbf{x}_i \boldsymbol{\beta}}}
+$$
+
+#### Logit: Paso 1, verosimilitud {.smaller}
+
+-   **Paso 1.** Igual que en probit, con $\Lambda(\cdot)$ en lugar de $\Phi(\cdot)$:
+
+$$L(\boldsymbol{\beta}) = \prod_{i=1}^N \left[ \Lambda(\mathbf{x}_i \boldsymbol{\beta}) \right]^{y_i} \left[ 1 - \Lambda(\mathbf{x}_i \boldsymbol{\beta}) \right]^{1 - y_i}$$
+
+#### Logit: Paso 2, log-verosimilitud {.smaller}
+
+-   **Paso 2.** Obtenemos la log-verosimilitud $\ell(\boldsymbol{\beta})$:
+
+$$\ell(\boldsymbol{\beta}) = \sum_{i=1}^N \left[
+y_i \log \Lambda(\mathbf{x}_i \boldsymbol{\beta}) + (1 - y_i) \log \left( 1 - \Lambda(\mathbf{x}_i \boldsymbol{\beta}) \right)
+\right]$$
+
+#### Logit: simplificación de la log-verosimilitud {.smaller}
+
+-   Usamos:
+
+$$\Lambda(z) = \frac{e^z}{1 + e^z} \;\Rightarrow\; \log \Lambda(z) = z - \log(1 + e^z), \qquad \log[1-\Lambda(z)] = -\log(1 + e^z)$$
+
+-   Sustituyendo y agrupando:
+
+$$y_i[z_i - \log(1+e^{z_i})] - (1-y_i)\log(1+e^{z_i}) = y_i z_i - \log(1+e^{z_i}), \quad z_i = \mathbf{x}_i\boldsymbol\beta$$
+
+Por tanto:
+
+$$\ell(\boldsymbol{\beta}) = \sum_{i=1}^N \left[
+y_i \cdot \mathbf{x}_i \boldsymbol{\beta} - \log(1 + e^{\mathbf{x}_i \boldsymbol{\beta}})
+\right]$$
+
+#### Logit: Paso 3, condición de primer orden {.smaller}
+
+-   El estimador resuelve:
+
+$$\hat{\boldsymbol{\beta}} = \arg \max_{\boldsymbol{\beta}} \ell(\boldsymbol{\beta})$$
+
+-   Derivando, y usando $\frac{d}{dz}\log(1+e^z) = \frac{e^z}{1+e^z} = \Lambda(z)$, el gradiente es:
+
+$$
+\frac{\partial \ell(\boldsymbol{\beta})}{\partial \boldsymbol{\beta}} =
+\sum_{i=1}^N \left[
+y_i - \Lambda(\mathbf{x}_i \boldsymbol{\beta})
+\right] \mathbf{x}_i' = \mathbf{0}
+$$
+
+-   Es un sistema de ecuaciones **no lineales** sin solución cerrada → métodos iterativos.
+
+::: idea
+**Intuición:** $y_i - \Lambda(\mathbf{x}_i\hat{\boldsymbol\beta})$ es un "residuo" en probabilidad. Como en MCO, el estimador hace que los residuos sean ortogonales a los regresores.
+:::
+
+#### Ejemplo: el modelo (M.2) como probit {.smaller}
+
+Estimaremos (M.2) como un modelo probit:
+
+$$
+\begin{aligned}
+\mathbb{P}(inlf_i = 1 \mid \mathbf{x}_i) = \Phi\big(\beta_0 &+ \beta_1 age_i + \beta_2 educ_i + \beta_3 exper_i + \beta_4 exper_i^2 \\
+&+ \beta_5 nwifeinc_i + \beta_6 kidslt6_i + \beta_7 kidsge6_i\big)
+\end{aligned}
+$$
+
+-   Donde $\Phi(\cdot)$ es la **función de distribución normal estándar acumulada**.
+
+-   Mismos regresores, mismo DAG: la forma funcional cambia, el **supuesto de identificación no**.
+
+#### Probit en R {.smaller}
+
+-   Usamos `glm()` (paquete base `stats`) para modelos lineales generalizados. `glm()` usa IRLS (*Iteratively Reweighted Least Squares*), una forma de Fisher scoring.
+
+```{r}
+#| echo: true
+#| label: Probit
+
+# Modelo Probit con glm()
+modelo_probit <- glm(inlf ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6,
+                     data = mroz,
+                     family = binomial(link = "probit"))
+
+# Resumen del modelo
+summary(modelo_probit)
+```
+
+#### Evaluación del probit: porcentaje correctamente clasificado {.smaller}
+
+Dos medidas de bondad de ajuste: **porcentaje de predicciones correctas** y **pseudo** $R^2$.
+
+-   Regla: si $G(\mathbf{x}_i\hat{\boldsymbol\beta}) > 0.5$ predecimos 1; si $G(\mathbf{x}_i\hat{\boldsymbol\beta}) \le 0.5$ predecimos 0.
+
+```{r}
+#| echo: true
+#| label: Probit1
+
+# Predicción de probabilidades
+p_hat <- predict(modelo_probit, type = "response")
+
+# Clasificación binaria con umbral 0.5
+y_pred <- ifelse(p_hat > 0.5, 1, 0)
+
+# Variable observada
+y_obs <- mroz$inlf
+
+# Accuracy
+accuracy <- mean(y_pred == y_obs)
+print(paste("Accuracy:", round(accuracy, 4)))
+```
+
+#### Tabla de clasificación {.smaller}
+
+```{r}
+#| label: Probit_clasif
+#| echo: false
+
+tab_clas <- table(Observado = factor(y_obs, labels = c("No trabaja (0)", "Trabaja (1)")),
+                  Predicho = factor(y_pred, levels = c(0, 1), labels = c("Pred. 0", "Pred. 1")))
+as.data.frame.matrix(tab_clas) |>
+  rownames_to_column("Observado") |>
+  kable(align = "lrr")
+```
+
+-   Correctos entre las que **no trabajan**: `r pp(tab_clas[1, 1] / sum(tab_clas[1, ]))`%; entre las que **trabajan**: `r pp(tab_clas[2, 2] / sum(tab_clas[2, ]))`%.
+
+::: ojo
+**Ojo:** el porcentaje global puede verse alto incluso si el modelo clasifica mal al grupo pequeño. Siempre revisa la tabla por grupo; además, el umbral 0.5 es una convención, no un resultado del modelo.
+:::
+
+#### Evaluación: pseudo $R^2$ de McFadden {.smaller}
+
+-   En MCO, $R^2$ mide la proporción de varianza explicada. En MV usamos una comparación de log-verosimilitudes:
+
+$$R^2_{\text{McFadden}} = 1 - \frac{\ell(\hat{\boldsymbol{\beta}})}{\ell(\boldsymbol{0})}$$
+
+Donde: $\ell(\hat{\boldsymbol{\beta}})$ es la log-verosimilitud del modelo ajustado y $\ell(\boldsymbol{0})$ la del modelo nulo (sólo intercepto).
+
+```{r}
+#| echo: true
+#| label: Probit2
+
+#Instalamos paquetería
+p_load(pscl)
+
+pR2(modelo_probit)["McFadden"]
+```
+
+-   No se interpreta igual que el $R^2$ de MCO; es útil sobre todo para **comparar modelos** con la misma $y$. (Una regla práctica frecuente considera 0.2–0.4 como buen ajuste, pero no es un criterio formal).
+
+#### Logit en R {.smaller}
+
+-   Al igual que el probit, usamos `glm()`, ahora con `link = "logit"`. Es la **única** estimación del logit M.2 en la presentación: las secciones VI y VII reutilizan `modelo_logit`.
+
+```{r}
+#| echo: true
+#| label: Logit
+
+# Modelo Logit con glm()
+modelo_logit <- glm(inlf ~ age + educ + exper + I(exper^2) +
+                      nwifeinc + kidslt6 + kidsge6,
+                    data = mroz,
+                    family = binomial(link = "logit"))
+#summary
+summary(modelo_logit)
+```
+
+#### Evaluación del logit {.smaller}
+
+**1. Porcentaje correctamente clasificado** y **2. pseudo** $R^2$:
+
+```{r}
+#| echo: true
+#| label: Logit1
+
+# Predicción de probabilidades y clasificación con umbral 0.5
+p_hat <- predict(modelo_logit, type = "response")
+y_pred <- ifelse(p_hat > 0.5, 1, 0)
+y_obs <- mroz$inlf
+
+# Accuracy
+accuracy <- mean(y_pred == y_obs)
+print(paste("Accuracy:", round(accuracy, 4)))
+
+# Pseudo R^2 de McFadden
+pR2(modelo_logit)["McFadden"]
+```
+
+-   Logit y probit clasifican y ajustan prácticamente igual: la elección entre ellos rara vez cambia las conclusiones.
+
+## VI. Interpretación {.seccion background-color="#303864"}
+
+Efectos parciales, odds ratios y lectura causal
+
+#### ¿Los $\hat\beta$ del probit se interpretan como en el MPL? {.smaller}
+
+-   **No.** Los coeficientes de un probit no son cambios en la probabilidad: están en unidades del **índice** $\mathbf{x}\boldsymbol\beta$ (de $y^*$).
+
+-   Por la regla de la cadena, con $g(z) = dG(z)/dz$:
+
+$$\frac{\partial p(\mathbf{x})}{\partial x_j} = \frac{\partial G(\mathbf{x}\boldsymbol\beta)}{\partial x_j} = g(\mathbf{x}\boldsymbol{\beta})\,\beta_j \quad\xrightarrow{\text{probit}}\quad \frac{\partial \mathbb{P}(y_i = 1\mid\mathbf{x}_i)}{\partial x_{ij}} = \phi(\mathbf{x}_i \boldsymbol{\beta}) \cdot \beta_j$$
+
+-   Consecuencias:
+    -   El **signo** del efecto es el signo de $\beta_j$ (porque $g(\cdot) > 0$).
+    -   La **magnitud** depende de $\mathbf{x}$: de *todas* las variables, no sólo de $x_j$.
+    -   El cociente $\beta_j/\beta_h$ sí es interpretable: es el cociente de efectos parciales.
+
+::: fuente
+Wooldridge (2010), cap. 15.
+:::
+
+#### Efecto parcial: la receta en tres pasos (probit y logit) {.smaller}
+
+1.  **Índice** de cada observación: $z_i = \mathbf{x}_i \hat{\boldsymbol{\beta}}$ (puede ser cualquier número real).
+
+2.  **Pendiente** de $G$ en ese índice, $g(z_i)$:
+
+$$\text{probit: } \phi(z_i) = \frac{1}{\sqrt{2\pi}} e^{-z_i^2 / 2} \qquad\qquad \text{logit: } \lambda(z_i) = \frac{e^{-z_i}}{(1 + e^{-z_i})^2}$$
+
+3.  **Multiplicar** por el coeficiente: $\widehat{\text{efecto}}_{ij} = g(z_i) \cdot \hat{\beta}_j$
+
+-   En el logit hay un atajo: $\lambda(z) = \dfrac{d\Lambda(z)}{dz} = \dfrac{e^{z}}{(1+e^{z})^2} = \Lambda(z)\,[1-\Lambda(z)]$, así que
+
+$$\frac{\partial \mathbb{P}(y = 1\mid\mathbf{x})}{\partial x_j} = \lambda(\mathbf{x} \boldsymbol{\beta}) \cdot \beta_j = p(\mathbf{x})\,[1-p(\mathbf{x})]\,\beta_j$$
+
+-   El efecto es máximo cuando $p(\mathbf{x}) = 0.5$ ($z = 0$): vale $\beta_j/4$ en el logit y $\approx 0.40\,\beta_j$ en el probit.
+
+::: fuente
+Wooldridge (2010), cap. 15.
+:::
+
+::: notes
+**Texto de apoyo para el expositor:** la receta es siempre la misma. (1) Con los coeficientes estimados y los datos de una persona se arma su índice. (2) Se mira qué tan inclinada está la curva $G$ en ese punto. (3) Se multiplica esa inclinación por el coeficiente. El coeficiente aporta el signo y la "fuerza" en unidades del índice; la pendiente $g(z)$ la traduce a probabilidad. En el logit la pendiente es simplemente $p(1-p)$: si la persona está en $p = 0.5$ la pendiente es 0.25; si está en $p = 0.9$ o en $p = 0.1$, es 0.09. Por eso el efecto cambia entre personas.
+:::
+
+#### El efecto marginal cambia con $x$ (logit/probit) y no en el MPL {.smaller}
+
+```{r}
+#| label: curvas_educ
+#| include: false
+
+# Curvas de P(inlf = 1) y de dP/deduc al variar educ (resto de variables en su media).
+# modelo_logit se estimó una sola vez en la sección V ("Logit en R"); aquí sólo se reutiliza.
+medias <- mroz |> summarise(across(c(age, exper, nwifeinc, kidslt6, kidsge6), mean))
+grid_educ <- tibble(educ = seq(min(mroz$educ), max(mroz$educ), by = 0.1)) |> bind_cols(medias)
+
+curvas_educ <- grid_educ |>
+  mutate(MPL = predict(modelo_mpl, newdata = grid_educ),
+         Probit = predict(modelo_probit, newdata = grid_educ, type = "response"),
+         Logit = predict(modelo_logit, newdata = grid_educ, type = "response"),
+         `ME MPL` = coef(modelo_mpl)["educ"],
+         `ME Probit` = dnorm(predict(modelo_probit, newdata = grid_educ, type = "link")) * coef(modelo_probit)["educ"],
+         `ME Logit` = dlogis(predict(modelo_logit, newdata = grid_educ, type = "link")) * coef(modelo_logit)["educ"])
+```
+
+```{r}
+#| label: ME_varia
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5
+
+colores_mod <- c(MPL = col_gris, Probit = col_dorado, Logit = col_azul)
+tipos_mod <- c(MPL = "dashed", Probit = "solid", Logit = "solid")
+
+g_p <- curvas_educ |>
+  select(educ, MPL, Probit, Logit) |>
+  pivot_longer(-educ, names_to = "modelo", values_to = "p") |>
+  ggplot(aes(educ, p, colour = modelo, linetype = modelo)) +
+  geom_line(linewidth = 1.5) +
+  scale_colour_manual(values = colores_mod, name = NULL) +
+  scale_linetype_manual(values = tipos_mod, name = NULL) +
+  labs(title = "P(inlf = 1) predicha", x = "Años de educación", y = "Probabilidad") +
+  tema_unam(16)
+
+g_me <- curvas_educ |>
+  select(educ, MPL = `ME MPL`, Probit = `ME Probit`, Logit = `ME Logit`) |>
+  pivot_longer(-educ, names_to = "modelo", values_to = "me") |>
+  ggplot(aes(educ, 100 * me, colour = modelo, linetype = modelo)) +
+  geom_line(linewidth = 1.5) +
+  scale_colour_manual(values = colores_mod, name = NULL) +
+  scale_linetype_manual(values = tipos_mod, name = NULL) +
+  labs(title = "∂P/∂educ (pp por año)", x = "Años de educación", y = "Efecto marginal (pp)") +
+  tema_unam(16)
+
+g_p + g_me + plot_layout(guides = "collect") & theme(legend.position = "bottom")
+```
+
+-   Resto de variables en su media. En el MPL el efecto de un año de educación es siempre `r pp(coef(modelo_mpl)["educ"])` pp; en el logit va de `r pp(min(curvas_educ[["ME Logit"]]))` a `r pp(max(curvas_educ[["ME Logit"]]))` pp según el nivel de educación.
+
+#### Antes de resumir: ¿qué es el efecto parcial promedio? {.smaller}
+
+-   **MPL:** el efecto parcial es **un solo número**, $\partial p(\mathbf{x})/\partial x_j = \beta_j$, igual para todas las personas.
+
+-   **Probit/logit:** el efecto parcial es $g(\mathbf{x}\boldsymbol\beta)\,\beta_j$ y **depende de** $\mathbf{x}$: cada persona tiene **su propio** efecto (lo vimos en la gráfica anterior).
+
+-   Entonces, ¿qué número **único** le reportamos al lector? La respuesta de Wooldridge: **promediar** el efecto parcial sobre la distribución de las características $\mathbf{x}$ de la población.
+
+::: definicion
+**Efecto parcial promedio (APE, *average partial effect*), definición poblacional:** $$\text{APE}_j = \text{E}_{\mathbf{x}}\!\left[\frac{\partial p(\mathbf{x})}{\partial x_j}\right] = \text{E}_{\mathbf{x}}\!\left[g(\mathbf{x}\boldsymbol\beta)\right]\beta_j$$
+:::
+
+-   Se lee: "si **todas** las personas de la población aumentaran $x_j$ en una unidad, ¿cuánto cambiaría **en promedio** la probabilidad de $y=1$?"
+
+-   En el MPL, como $\beta_j$ no depende de $\mathbf{x}$, el APE **es** $\beta_j$: por eso allí no hace falta distinguir.
+
+::: fuente
+Wooldridge (2010): el concepto de efecto parcial promedio se define en el cap. 2 y se usa en el cap. 15 para modelos de respuesta binaria.
+:::
+
+::: notes
+**Texto de apoyo para el expositor:**
+
+Si le preguntas a un grupo de mujeres "¿cuánto cambia tu probabilidad de trabajar si estudias un año más?", la respuesta no es igual para todas. A una mujer que casi seguro trabaja (p = 0.95) un año más de estudio casi no le mueve la probabilidad, porque ya está "arriba" de la curva; lo mismo a una que casi seguro no trabaja (p = 0.05). En cambio, a una mujer indecisa (p cercana a 0.5) un año más sí le mueve mucho. Esto sucede porque la curva logística/probit tiene forma de "S": es muy plana en las colas y muy inclinada en el centro. En el MPL, en cambio, la curva es una recta y la pendiente es la misma en todas partes.
+
+Como cada persona tiene su propia pendiente, necesitamos resumirlas en un solo número. El APE hace lo más natural: calcular la pendiente de **cada** persona de la muestra y sacar el promedio. Es "el efecto promedio en la población" y es el número que más se parece a lo que reportaríamos en el MPL.
+
+El PEA (lo vemos en unas diapositivas) hace otra cosa: primero promedia las características para armar una persona "promedio" y calcula la pendiente **sólo** para ella. Por la forma de "S", la pendiente de la persona promedio no es el promedio de las pendientes (desigualdad de Jensen). Por eso APE y PEA no coinciden, y por eso hoy suele recomendarse reportar el APE.
+
+Nota: conviene verificar en el libro el número exacto de sección de Wooldridge antes de citarlo.
+:::
+
+#### Paso a paso con una mujer real de `mroz` (logit, efecto de `educ`) {.smaller}
+
+```{r}
+#| label: mujer_real
+#| echo: false
+
+b   <- coef(modelo_logit)
+z_i <- predict(modelo_logit, type = "link")   # índice z_i = x_i b de cada mujer
+p_i <- plogis(z_i)                             # probabilidad predicha Λ(z_i)
+
+# Tres mujeres reales: p̂ más cercana a 0.9 (alta), 0.5 (media) y 0.1 (baja)
+idx_m <- c(A = unname(which.min(abs(p_i - 0.9))), B = unname(which.min(abs(p_i - 0.5))),
+           C = unname(which.min(abs(p_i - 0.1))))
+
+# Aritmética del índice de la mujer B, término por término
+x_B   <- mroz[idx_m["B"], ]
+val_B <- c(x_B$age, x_B$educ, x_B$exper, x_B$exper^2, x_B$nwifeinc, x_B$kidslt6, x_B$kidsge6)
+num_x <- function(v) ifelse(v == round(v), as.character(v), fmt(v, 2))
+num_b <- function(v) fmt(v, ifelse(abs(v) < 0.01, 5, 4))
+terminos <- paste0("(", sapply(b[-1], num_b), ")(", num_x(val_B), ")")
+arit_B <- paste0("z_B &= ", num_b(b[1]), " + ", paste(terminos[1:4], collapse = " + "),
+                 " \\\\ &\\quad + ", paste(terminos[5:7], collapse = " + "),
+                 " = ", fmt(z_i[idx_m["B"]], 3))
+p_B   <- unname(p_i[idx_m["B"]])
+lam_B <- p_B * (1 - p_B)
+```
+
+-   **Mujer B** (fila `r idx_m["B"]` de `mroz`): `r x_B$age` años, `r x_B$educ` años de educación, `r x_B$exper` de experiencia, `nwifeinc` = `r fmt(x_B$nwifeinc, 2)` mil USD, `r x_B$kidslt6` hijos menores de 6 y `r x_B$kidsge6` de 6 a 18 (en los datos, `inlf` = `r x_B$inlf`).
+
+**Paso 1. Índice** (coeficientes del logit M.2 × características de B; el 4.º término es $exper^2$):
+
+$$\begin{aligned} `r arit_B` \end{aligned}$$
+
+**Paso 2. Probabilidad y pendiente:** $\hat p_B = \Lambda(z_B) = 1/(1+e^{-z_B}) =$ `r fmt(p_B, 3)`; $\quad \lambda(z_B) = \hat p_B\,(1-\hat p_B) =$ `r fmt(p_B, 3)` $\times$ `r fmt(1 - p_B, 3)` $=$ `r fmt(lam_B, 3)`
+
+**Paso 3. Efecto:** $\lambda(z_B)\cdot\hat\beta_{educ} =$ `r fmt(lam_B, 3)` $\times$ `r fmt(b["educ"], 4)` $=$ `r fmt(lam_B * b["educ"], 4)` → un año más de educación sube **su** probabilidad de trabajar en **`r pp(lam_B * b["educ"], 2)` pp**.
+
+::: notes
+**Texto de apoyo para el expositor:** elegimos a propósito una mujer real cuya probabilidad predicha es casi 0.5. Hacer la cuenta en el pizarrón: primero el índice (suma de coeficiente × valor; recordar que el término de experiencia al cuadrado usa $exper^2$), luego la probabilidad con la logística y la pendiente $p(1-p)$, y al final multiplicar por el coeficiente de educación. Como su índice es prácticamente 0, su pendiente es la máxima posible (0.25) y su efecto es $\hat\beta_{educ}/4$. Subrayar que esta mujer no trabaja en los datos: $\hat p$ es una predicción, no su resultado observado.
+:::
+
+#### Tres mujeres reales, tres efectos distintos {.smaller}
+
+```{r}
+#| label: tres_mujeres
+#| echo: false
+
+tres <- as_tibble(mroz[idx_m, ]) |>
+  mutate(Mujer = names(idx_m), fila = idx_m, z = z_i[idx_m], p = p_i[idx_m],
+         lam = p * (1 - p), efecto = lam * b["educ"])
+
+tres |>
+  transmute(`Mujer (fila)` = paste0(Mujer, " (", fila, ")"),
+            `Edad · educ · exper` = paste(age, educ, exper, sep = " · "),
+            nwifeinc = fmt(nwifeinc, 1),
+            `Hijos <6 · 6-18` = paste(kidslt6, kidsge6, sep = " · "),
+            `$z_i$` = fmt(z, 3),
+            `$\\hat p_i = \\Lambda(z_i)$` = fmt(p, 3),
+            `$\\lambda(z_i)$` = fmt(lam, 3),
+            `Efecto de educ (pp)` = pp(efecto, 2),
+            `inlf observado` = inlf) |>
+  kable(align = "lcrcrrrrc")
+```
+
+-   Las tres comparten el mismo $\hat\beta_{educ} =$ `r fmt(b["educ"], 4)`: lo único que cambia entre ellas es la pendiente $\lambda(z_i) = \hat p_i(1-\hat p_i)$.
+-   **B** está en la parte más empinada de la curva ($\hat p \approx 0.5$): su efecto es el máximo posible, $\hat\beta_{educ}/4 =$ `r pp(b["educ"] / 4, 2)` pp. **A** (casi seguro trabaja) y **C** (casi seguro no) están en las colas: el mismo año de educación les mueve la probabilidad sólo `r pp(sort(tres$efecto)[1], 2)` y `r pp(sort(tres$efecto)[2], 2)` pp.
+-   $\hat p_i$ es una **predicción**: `r ifelse(tres$inlf[3] == 1, "C sí trabaja aunque el modelo le asignaba", "C no trabaja; el modelo le asignaba")` $\hat p =$ `r fmt(tres$p[3], 2)`.
+
+::: notes
+**Texto de apoyo para el expositor:** las tres filas son mujeres reales de la muestra, elegidas porque su probabilidad predicha está cerca de 0.9, 0.5 y 0.1. Preguntar al grupo: "si las tres estudian un año más, ¿a quién le cambia más la probabilidad?". La respuesta (B) se lee en la columna de $\lambda$. Esto prepara la siguiente idea: si cada mujer tiene su efecto, hay que decidir cómo resumirlos.
+:::
+
+#### Dos formas de resumir el efecto: APE y PEA {.smaller}
+
+Ya vimos que hay que promediar. Hay **dos formas** de hacerlo (ahora con su estimador muestral):
+
+::: definicion
+**Efecto parcial promedio (APE / AME):** $\quad \widehat{APE}_j = N^{-1}\sum_{i=1}^{N} g(\mathbf{x}_i\hat{\boldsymbol\beta})\,\hat\beta_j$
+
+**Efecto parcial en el promedio (PEA / MEM):** $\quad \widehat{PEA}_j = g(\bar{\mathbf{x}}\hat{\boldsymbol\beta})\,\hat\beta_j$
+:::
+
+-   APE: calcula el efecto de **cada** persona y promedia → efecto promedio en la **población**.
+-   PEA: calcula el efecto de una persona "**promedio**" (que puede no existir: ¿0.24 hijos pequeños?).
+-   Como $g(\cdot)$ es no lineal, en general $\text{promedio de } g(\cdot) \neq g(\text{promedio})$ → APE $\neq$ PEA.
+
+::: fuente
+Wooldridge (2010), cap. 15.
+:::
+
+#### APE paso a paso: el promedio de los $N$ efectos individuales {.smaller}
+
+::::: columns
+::: {.column width="52%"}
+```{r}
+#| label: APE_manual
+#| echo: true
+
+b        <- coef(modelo_logit)
+z_i      <- predict(modelo_logit, type = "link")  # z_i = x_i b
+p_i      <- plogis(z_i)                           # p_i = Λ(z_i)
+lam_i    <- p_i * (1 - p_i)                       # λ(z_i)
+efecto_i <- lam_i * b["educ"]                     # efecto de educ en i
+ape_educ <- mean(efecto_i)                        # promedio de N efectos
+```
+:::
+
+::: {.column width="48%"}
+```{r}
+#| label: APE_manual_tabla
+#| echo: false
+
+tibble(i = c(as.character(1:5), "⋮", "Promedio"),
+       `$z_i$` = c(fmt(z_i[1:5], 3), "⋮", "—"),
+       `$\\hat p_i$` = c(fmt(p_i[1:5], 3), "⋮", "—"),
+       `$\\lambda(z_i)$` = c(fmt(lam_i[1:5], 3), "⋮", fmt(mean(lam_i), 3)),
+       `Efecto$_i$ (pp)` = c(pp(efecto_i[1:5], 2), "⋮", pp(ape_educ, 2))) |>
+  kable(align = "lrrrr")
+```
+:::
+:::::
+
+$$\widehat{APE}_{educ} = \frac{1}{N}\sum_{i=1}^{N}\lambda(z_i)\,\hat\beta_{educ} = \hat\beta_{educ}\cdot\overline{\lambda(z)} = `r fmt(b["educ"], 4)` \times `r fmt(mean(lam_i), 4)` = `r fmt(ape_educ, 4)` \;\Rightarrow\; `r pp(ape_educ, 2)` \text{ pp}$$
+
+::: notes
+**Texto de apoyo para el expositor:** es la misma cuenta de la mujer B, repetida para las `r length(z_i)` mujeres. Cada fila de la tabla es una mujer de la base: su índice, su probabilidad, su pendiente y su efecto. El APE es el promedio de la última columna. Como $\hat\beta_{educ}$ es común a todas, el APE también es $\hat\beta_{educ}$ por la pendiente promedio.
+:::
+
+#### PEA paso a paso: el efecto de la "mujer promedio" {.smaller}
+
+```{r}
+#| label: PEA_manual
+#| echo: true
+
+x_media   <- mroz |> summarise(across(c(age, educ, exper, nwifeinc, kidslt6, kidsge6), mean))
+z_media   <- predict(modelo_logit, newdata = x_media, type = "link")   # z = x_media b
+lam_media <- unname(plogis(z_media) * (1 - plogis(z_media)))           # λ(z_media)
+pea_educ  <- unname(lam_media * b["educ"])                             # PEA = λ(z_media) b_educ
+```
+
+1.  **Promediar las características:** $\bar{\mathbf{x}}$ = (age `r fmt(x_media$age, 1)`, educ `r fmt(x_media$educ, 1)`, exper `r fmt(x_media$exper, 1)`, nwifeinc `r fmt(x_media$nwifeinc, 1)`, kidslt6 `r fmt(x_media$kidslt6, 2)`, kidsge6 `r fmt(x_media$kidsge6, 2)`).
+2.  **Un solo índice:** $\bar z = \bar{\mathbf{x}}\hat{\boldsymbol\beta} =$ `r fmt(z_media, 3)` $\;\Rightarrow\; \Lambda(\bar z) =$ `r fmt(plogis(z_media), 3)`.
+3.  **Una sola pendiente:** $\lambda(\bar z) =$ `r fmt(plogis(z_media), 3)` $\times$ `r fmt(1 - plogis(z_media), 3)` $=$ `r fmt(lam_media, 4)`.
+4.  **PEA** $= \lambda(\bar z)\cdot\hat\beta_{educ} =$ `r fmt(lam_media, 4)` $\times$ `r fmt(b["educ"], 4)` $=$ `r fmt(pea_educ, 4)` → **`r pp(pea_educ, 2)` pp**.
+
+::: ojo
+**Ojo:** la "mujer promedio" tiene `r fmt(x_media$kidslt6, 2)` hijos pequeños: no existe. Además $exper^2$ se evalúa como $(\overline{exper})^2 =$ `r fmt(x_media$exper^2, 1)`, no como $\overline{exper^2} =$ `r fmt(mean(mroz$exper^2), 1)` (así lo hacen `predict()` y `margins(at = ...)`).
+:::
+
+::: notes
+**Texto de apoyo para el expositor:** el PEA invierte el orden de las operaciones: primero promedia las características y después calcula **una** pendiente. Son cuatro números en lugar de `r length(z_i)`. Vale la pena detenerse en el "Ojo": la mujer promedio es una construcción, no una persona.
+:::
+
+#### APE vs PEA lado a lado: ¿por qué no coinciden? {.smaller}
+
+```{r}
+#| label: APE_PEA_plot
+#| echo: false
+#| fig-width: 13
+#| fig-height: 4.9
+
+g_hist <- tibble(efecto = 100 * efecto_i) |>
+  ggplot(aes(efecto)) +
+  geom_histogram(bins = 35, fill = col_gris, colour = "white") +
+  geom_vline(xintercept = 100 * ape_educ, colour = col_azul, linewidth = 1.5) +
+  geom_vline(xintercept = 100 * pea_educ, colour = col_dorado, linewidth = 1.5, linetype = "dashed") +
+  annotate("label", x = 100 * ape_educ, y = Inf, vjust = 1.3, hjust = 1.05,
+           label = paste0("APE = ", pp(ape_educ, 2), " pp"), fill = col_azul, colour = "white", size = 5) +
+  annotate("label", x = 100 * pea_educ, y = Inf, vjust = 3, hjust = 1.05,
+           label = paste0("PEA = ", pp(pea_educ, 2), " pp"), fill = col_dorado, size = 5) +
+  labs(title = "Efecto de educ en cada mujer",
+       subtitle = "λ(z_i) × b_educ para las N mujeres",
+       x = "Efecto parcial individual (pp)", y = "Número de mujeres") +
+  tema_unam(16)
+
+g_jensen <- tibble(z = seq(-5, 5, 0.01)) |>
+  ggplot(aes(z, dlogis(z))) +
+  geom_point(data = tibble(z = z_i, lam = lam_i), aes(z, lam),
+             colour = col_gris, alpha = 0.3, size = 2) +
+  geom_line(colour = "grey30", linewidth = 1.1) +
+  geom_hline(yintercept = mean(lam_i), colour = col_azul, linewidth = 1.3) +
+  annotate("point", x = z_media, y = lam_media, colour = "grey20", fill = col_dorado,
+           shape = 21, size = 6, stroke = 1.2) +
+  annotate("label", x = -5, y = mean(lam_i), hjust = 0, vjust = 1.4,
+           label = paste0("promedio de λ(z_i) = ", fmt(mean(lam_i), 3)),
+           fill = col_azul, colour = "white", size = 4.8) +
+  annotate("label", x = z_media + 0.35, y = lam_media + 0.018, hjust = 0,
+           label = paste0("mujer promedio: ", fmt(lam_media, 3)), fill = col_dorado, size = 4.8) +
+  scale_y_continuous(limits = c(0, 0.28)) +
+  labs(title = "Desigualdad de Jensen",
+       subtitle = "Puntos grises: (z_i, λ(z_i)) de cada mujer",
+       x = "Índice z", y = "λ(z) = Λ(z)[1 − Λ(z)]") +
+  tema_unam(16)
+
+g_hist + g_jensen
+```
+
+-   $\text{APE} = \hat\beta_{educ} \times \text{promedio de } \lambda(z_i) =$ `r fmt(b["educ"], 4)` × `r fmt(mean(lam_i), 3)` = **`r pp(ape_educ, 2)` pp**; $\quad \text{PEA} = \hat\beta_{educ} \times \lambda(\bar z) =$ `r fmt(b["educ"], 4)` × `r fmt(lam_media, 3)` = **`r pp(pea_educ, 2)` pp**.
+
+::: idea
+**Jensen:** el promedio de $\lambda(z_i)$ **no es** $\lambda$ del promedio. Cerca de su máximo $\lambda$ es cóncava: casi todas las mujeres tienen pendientes menores que la de la cima, y la "mujer promedio" ($\hat p =$ `r fmt(plogis(z_media), 2)`) cae muy cerca de ella → aquí `r ifelse(pea_educ > ape_educ, "PEA > APE", "PEA < APE")`. Con otra distribución de $z_i$ la diferencia podría tener otro signo.
+:::
+
+::: notes
+**Texto de apoyo para el expositor:** izquierda: los `r length(z_i)` efectos individuales y dónde caen el APE (promedio de todos) y el PEA (el de una sola persona construida). Derecha: la misma historia en la curva de pendientes. Cada punto gris es una mujer; la línea azul es el promedio de sus pendientes; el punto dorado es la pendiente de la mujer promedio, que queda casi en la cima de la curva. Como la curva se dobla hacia abajo alrededor de la cima, promediar alturas da menos que la altura en el promedio.
+:::
+
+#### Variables discretas: derivada vs cambio discreto (`kidslt6`) {.smaller}
+
+-   `kidslt6` es un conteo: "un hijo más" no es un cambio infinitesimal. Wooldridge usa el **cambio discreto** en la probabilidad (evaluado en cada mujer y promediado):
+
+$$G\big(\hat\beta_1 + \hat\beta_2 x_2 + \dots + \hat\beta_K (c_K + 1)\big) - G\big(\hat\beta_1 + \hat\beta_2 x_2 + \dots + \hat\beta_K c_K\big)$$
+
+```{r}
+#| echo: true
+#| label: cambio_discreto
+
+p_0 <- predict(modelo_logit, newdata = mutate(mroz, kidslt6 = 0), type = "response")
+p_1 <- predict(modelo_logit, newdata = mutate(mroz, kidslt6 = 1), type = "response")
+p_2 <- predict(modelo_logit, newdata = mutate(mroz, kidslt6 = 2), type = "response")
+deriv_kids <- mean(lam_i * b["kidslt6"])        # derivada promediada: λ(z_i) b_kidslt6
+c(derivada = deriv_kids, `0 -> 1` = mean(p_1 - p_0), `1 -> 2` = mean(p_2 - p_1))
+```
+
+-   Derivada promediada: `r pp(deriv_kids)` pp; cambio $0\to1$: `r pp(mean(p_1 - p_0))` pp; $1\to2$: `r pp(mean(p_2 - p_1))` pp (en el MPL los tres serían `r pp(coef(modelo_mpl)["kidslt6"])` pp). Con un $\hat\beta$ grande la tangente y el salto difieren, y el segundo hijo **no** pesa lo mismo que el primero.
+-   Con un regresor **binario** (p. ej. `city`) sólo tiene sentido $\hat p(1)-\hat p(0)$: `margins()` lo calcula así si la variable es `factor`; si es numérica, reporta la derivada.
+-   Comparar $\hat p_1$ con $\hat p_0$ para la **misma** mujer es contrafactual: sólo es causal si el DAG no deja puertas traseras abiertas.
+
+#### ¿`margins()` reproduce el cálculo a mano? ¿Cuál reportar? {.smaller}
+
+```{r}
+#| echo: true
+#| label: APE_PEA_margins
+
+efectos_marginales_logit <- margins(modelo_logit)                        # APE de todas las variables
+efectos_media_logit      <- margins(modelo_logit, at = as.list(x_media)) # PEA (en la media)
+ape_m <- summary(efectos_marginales_logit) |> filter(factor == "educ") |> pull(AME)
+pea_m <- summary(efectos_media_logit) |> filter(factor == "educ") |> pull(AME)
+all.equal(unname(c(ape_m, pea_m)), unname(c(ape_educ, pea_educ)), tolerance = 1e-6)
+```
+
+```{r}
+#| label: APE_PEA_comprobacion
+#| echo: false
+
+tibble(`Efecto de educ` = c("APE", "PEA"),
+       `A mano` = fmt(c(ape_educ, pea_educ), 6),
+       `margins()` = fmt(c(ape_m, pea_m), 6),
+       `Diferencia` = formatC(c(ape_m - ape_educ, pea_m - pea_educ), format = "e", digits = 1)) |>
+  kable(align = "lrrr")
+```
+
+-   Coinciden: la diferencia es del orden de `r formatC(max(abs(c(ape_m - ape_educ, pea_m - pea_educ))), format = "e", digits = 0)` porque `margins()` deriva **numéricamente**. Además entrega **EE por el método delta**, que el cálculo a mano no da.
+-   **¿Cuál reportar?** El **APE**: resume a la población observada, es comparable con el $\hat\beta$ del MPL y no depende de una persona que no existe. El PEA (o un perfil concreto con `margins(..., at = list(...))`) sólo si la pregunta es sobre un tipo particular de persona. Di siempre **cuál** calculaste.
+
+#### Efectos marginales del probit en R (`margins`) {.smaller}
+
+-   Lo mismo para el probit (con $g = \phi$): `margins()` calcula por defecto el **APE** (en su salida, "AME"):
+
+```{r}
+#| echo: true
+#| label: Probit3
+
+#Cargamos paquetería
+p_load(margins)
+
+#Calculamos
+efectos_marginales <- margins(modelo_probit)
+
+summary(efectos_marginales)
+```
+
+#### Interpretación de los efectos marginales del probit {.smaller}
+
+```{r}
+#| label: Probit_tabla_interp
+#| echo: false
+
+ame_pr <- summary(efectos_marginales) |> as_tibble()
+get_ame <- function(tab, v, col = "AME") tab[[col]][tab$factor == v]
+
+tibble(
+  Variable = paste0("`", ame_pr$factor, "`"),
+  AME = ame_pr$AME,
+  p = ame_pr$p,
+  Interpretación = case_when(
+    ame_pr$factor == "age" ~ paste0("Un año más de edad: ", pp(get_ame(ame_pr, "age"), 2), " pp en promedio."),
+    ame_pr$factor == "educ" ~ paste0("Un año más de educación: +", pp(get_ame(ame_pr, "educ"), 2), " pp."),
+    ame_pr$factor == "exper" ~ paste0("Un año más de experiencia (incluye el término cuadrático): +", pp(get_ame(ame_pr, "exper"), 2), " pp."),
+    ame_pr$factor == "kidsge6" ~ paste0("Un hijo de 6 a 18 años más: +", pp(get_ame(ame_pr, "kidsge6"), 2), " pp, no significativo."),
+    ame_pr$factor == "kidslt6" ~ paste0("Un hijo menor de 6 años más: ", pp(get_ame(ame_pr, "kidslt6"), 2), " pp."),
+    ame_pr$factor == "nwifeinc" ~ paste0("Mil dólares más de ingreso no laboral de la esposa: ", pp(get_ame(ame_pr, "nwifeinc"), 2), " pp.")
+  )) |>
+  kable(digits = c(0, 4, 3, 0), align = "lrrl")
+```
+
+> Todos los efectos están en **puntos porcentuales (pp)** de cambio en la probabilidad de participación; son **asociaciones condicionales** salvo que aceptemos el supuesto de identificación del DAG.
+
+#### APE vs PEA para todas las variables {.smaller}
+
+-   Con los objetos de `margins()` ya calculados (logit) y su equivalente para el probit:
+
+```{r}
+#| label: APE_PEA_tabla
+#| echo: false
+
+ame_lg <- summary(efectos_marginales_logit) |> as_tibble()
+pea_lg <- summary(efectos_media_logit) |> as_tibble()
+pea_pr <- summary(margins(modelo_probit, at = as.list(x_media))) |> as_tibble()
+
+tibble(Variable = ame_lg$factor,
+       `APE logit` = ame_lg$AME,
+       `PEA logit` = pea_lg$AME[match(ame_lg$factor, pea_lg$factor)],
+       `APE probit` = ame_pr$AME[match(ame_lg$factor, ame_pr$factor)],
+       `PEA probit` = pea_pr$AME[match(ame_lg$factor, pea_pr$factor)]) |>
+  kable(digits = 4, align = "lrrrr")
+```
+
+::: ojo
+**Ojo:** reporta siempre **cuál** efecto calculaste. Con variables discretas (hijos) o binarias, la "media" de $\mathbf{x}$ describe a una persona que no existe; el APE suele ser el resumen preferido.
+:::
+
+#### Probabilidades predichas por grupos {.smaller}
+
+```{r}
+#| label: prob_grupos
+#| echo: false
+#| fig-width: 11
+#| fig-height: 5
+
+grid_grupos <- expand_grid(educ = round(seq(min(mroz$educ), max(mroz$educ), 0.1), 1), kidslt6 = 0:2) |>
+  mutate(age = mean(mroz$age), exper = mean(mroz$exper),
+         nwifeinc = mean(mroz$nwifeinc), kidsge6 = mean(mroz$kidsge6))
+grid_grupos$p_logit <- predict(modelo_logit, newdata = grid_grupos, type = "response")
+
+brecha <- grid_grupos |>
+  filter(educ %in% c(min(mroz$educ), 12, max(mroz$educ))) |>
+  select(educ, kidslt6, p_logit) |>
+  pivot_wider(names_from = kidslt6, values_from = p_logit, names_prefix = "k") |>
+  mutate(brecha = k1 - k0)
+
+ggplot(grid_grupos, aes(educ, p_logit, colour = factor(kidslt6))) +
+  geom_line(linewidth = 1.6) +
+  scale_colour_manual(values = c("0" = col_azul, "1" = col_gris, "2" = col_dorado),
+                      name = "Hijos menores de 6 años") +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(title = "Probabilidad predicha de trabajar según educación e hijos pequeños (logit)",
+       subtitle = "Resto de variables en su media",
+       x = "Años de educación", y = "P(inlf = 1) predicha") +
+  tema_unam(16)
+```
+
+-   La brecha entre 0 y 1 hijo es de `r pp(abs(brecha$brecha[brecha$educ == 12]))` pp con 12 años de educación, pero de `r pp(abs(brecha$brecha[brecha$educ == min(mroz$educ)]))` pp con `r min(mroz$educ)` años: en un modelo no lineal **los efectos interactúan aunque no pongamos interacciones**.
+
+#### ¿Por qué los coeficientes logit son más grandes que los probit? {.smaller}
+
+```{r}
+#| label: escala_logit_probit
+#| echo: true
+
+razon <- coef(modelo_logit)[-1] / coef(modelo_probit)[-1]
+round(razon, 2)
+dnorm(0) / dlogis(0)     # cociente de las pendientes en z = 0
+```
+
+-   Los $\hat\beta$ dependen de la **escala** de $e$ (Var = 1 en probit, $\pi^2/3$ en logit). Por eso **no** se comparan coeficientes entre modelos.
+-   Lo comparable entre MPL, probit y logit son los **efectos parciales** (APE).
+
+#### Interpretación logit: log-odds {.smaller}
+
+**¿Los** $\hat\beta$ del logit se interpretan igual que en el MPL o el probit?
+
+-   No directamente. En el logit, los coeficientes son el **cambio en el logaritmo de los odds** cuando $x_j$ aumenta en una unidad:
+
+$$
+\log \left( \frac{\mathbb{P}(y = 1\mid\mathbf{x})}{\mathbb{P}(y = 0\mid\mathbf{x})} \right) = \log\left(\frac{\Lambda(\mathbf{x}\boldsymbol\beta)}{1-\Lambda(\mathbf{x}\boldsymbol\beta)}\right) = \mathbf{x} \boldsymbol{\beta}
+$$
+
+-   Los **odds** indican cuántas veces es más probable que ocurra el evento respecto a que no ocurra (p. ej. odds = 3 → "3 a 1").
+
+#### Interpretación logit: odds ratio {.smaller}
+
+-   Si $x_j$ aumenta en una unidad, los odds se **multiplican** por:
+
+$$\frac{\text{odds}(x_j + 1)}{\text{odds}(x_j)} = \frac{e^{\mathbf{x}\boldsymbol\beta + \beta_j}}{e^{\mathbf{x}\boldsymbol\beta}} = e^{\beta_j} \qquad \text{(odds ratio)}$$
+
+-   y el cambio porcentual en los odds es:
+
+$$\text{Cambio \% en odds} = \left( e^{\beta_j} - 1 \right) \times 100$$
+
+::: ojo
+**Ojo:** un cambio de X% en los **odds** no es un cambio de X% (ni de X pp) en la **probabilidad**.
+:::
+
+#### Odds ratios del modelo logit {.smaller}
+
+```{r}
+#| label: Logit_OR
+#| echo: false
+
+b_lg <- coef(modelo_logit)
+or_lg <- exp(b_lg)
+interp_or <- function(v, txt) paste0(txt, ": odds ", ifelse(or_lg[v] > 1, "↑ ", "↓ "),
+                                     fmt(abs(or_lg[v] - 1) * 100, 1), "%")
+tibble(
+  Variable = names(b_lg),
+  `β̂` = b_lg,
+  `Odds ratio (e^β̂)` = or_lg,
+  Interpretación = c("Valor base de los log-odds (no interpretable solo)",
+                     interp_or("age", "↑ 1 año de edad"),
+                     interp_or("educ", "↑ 1 año de educación"),
+                     paste0(interp_or("exper", "↑ 1 año de experiencia"), " (sin considerar exper²)"),
+                     "Rendimientos decrecientes de la experiencia",
+                     interp_or("nwifeinc", "↑ mil dólares de ingreso no-esposa"),
+                     interp_or("kidslt6", "Un hijo < 6 años más"),
+                     paste0(interp_or("kidsge6", "Un hijo ≥ 6 años más"), " (no significativo)"))) |>
+  kable(digits = c(0, 4, 4, 0), align = "lrrl")
+```
+
+#### Interpretación de los efectos marginales del logit {.smaller}
+
+```{r}
+#| label: Logit_tabla_interp
+#| echo: false
+
+ame_lg <- summary(efectos_marginales_logit) |> as_tibble()
+tibble(
+  Variable = ame_lg$factor,
+  AME = ame_lg$AME,
+  Interpretación = case_when(
+    ame_lg$factor == "age" ~ paste0("↑ 1 año de edad → ", pp(get_ame(ame_lg, "age"), 2), " pp"),
+    ame_lg$factor == "educ" ~ paste0("↑ 1 año de educación → +", pp(get_ame(ame_lg, "educ"), 2), " pp"),
+    ame_lg$factor == "exper" ~ paste0("↑ 1 año de experiencia → +", pp(get_ame(ame_lg, "exper"), 2), " pp"),
+    ame_lg$factor == "kidsge6" ~ paste0("Hijo ≥ 6 años → +", pp(get_ame(ame_lg, "kidsge6"), 2), " pp (sin efecto claro, p = ", fmt(get_ame(ame_lg, "kidsge6", "p"), 2), ")"),
+    ame_lg$factor == "kidslt6" ~ paste0("Hijo < 6 años → ", pp(get_ame(ame_lg, "kidslt6"), 2), " pp"),
+    ame_lg$factor == "nwifeinc" ~ paste0("↑ mil dólares de ingreso no-esposa → ", pp(get_ame(ame_lg, "nwifeinc"), 2), " pp")
+  )) |>
+  kable(digits = 4, align = "lrl")
+```
+
+> Todos los efectos están expresados en **puntos porcentuales (pp)** de cambio en la probabilidad de participación laboral.
+
+#### Tres modelos, los mismos efectos promedio {.smaller}
+
+```{r}
+#| label: comparacion_ame
+#| echo: false
+#| fig-width: 11
+#| fig-height: 5
+
+ame_mpl <- summary(margins(modelo_mpl, vcov = vcovHC(modelo_mpl, type = "HC1"))) |> as_tibble()
+
+bind_rows(MPL = ame_mpl, Probit = ame_pr, Logit = ame_lg, .id = "modelo") |>
+  mutate(modelo = factor(modelo, levels = c("MPL", "Probit", "Logit"))) |>
+  ggplot(aes(x = 100 * AME, y = factor, colour = modelo)) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_pointrange(aes(xmin = 100 * lower, xmax = 100 * upper),
+                  position = position_dodge(width = 0.6), size = 0.7, linewidth = 1.1) +
+  scale_colour_manual(values = c(MPL = col_gris, Probit = col_dorado, Logit = col_azul), name = NULL) +
+  labs(title = "Efectos parciales promedio e IC 95%",
+       subtitle = "MPL: EE robustos (HC1). Para exper se incluye el término cuadrático",
+       x = "Efecto sobre P(inlf = 1), en pp", y = NULL) +
+  tema_unam(16)
+```
+
+-   Los APE de probit y logit son casi idénticos a los coeficientes del MPL: los tres **promedian** de forma parecida. Difieren en las predicciones individuales y en los extremos.
+
+## VII. Ejercicio final: de los DAGs a los modelos {.seccion background-color="#303864"}
+
+Tres preguntas causales · tres DAGs · tres conjuntos de controles
+
+#### Del DAG a la especificación: ¿qué controlar en cada pregunta? {.smaller}
+
+```{r}
+#| label: ej_ajuste
+#| echo: true
+
+sin_latente <- function(d) dagitty(gsub("latent,", "", as.character(d), fixed = TRUE))
+dags <- list(kidslt6 = dag_kids, educ = dag_educ, nwifeinc = dag_ingreso)
+
+ajuste_conU <- map(dags, adjustmentSets)                                  # U latente (no medida)
+ajuste_sinU <- map(dags, \(d) as.character(adjustmentSets(sin_latente(d))[[1]]))  # si U se midiera
+ajuste_obs  <- map(ajuste_sinU, \(s) setdiff(s, "U"))                     # lo que sí podemos controlar
+```
+
+```{r}
+#| label: ej_ajuste_tabla
+#| echo: false
+
+controles_M2 <- c("age", "educ", "exper", "nwifeinc", "kidslt6", "kidsge6")
+flechas <- function(v) gsub("<-", "←", gsub("->", "→", v, fixed = TRUE), fixed = TRUE)
+
+# Caminos que M.2 bloquea o abre respecto de no controlar nada (DAG con U medida)
+caminos_M2 <- imap(dags, \(d, x) {
+  d0    <- sin_latente(d)
+  z_m2  <- intersect(setdiff(controles_M2, x), names(d0))   # controles de M.2 que están en el DAG
+  p0    <- paths(d0, x, "inlf")                              # sin controles
+  p2    <- paths(d0, x, "inlf", Z = z_m2)                    # controlando como M.2
+  open2 <- p2$open[match(p0$paths, p2$paths)]
+  causal <- !grepl("<-", p0$paths, fixed = TRUE)             # camino causal: todas las flechas salen de x
+  list(bloquea = p0$paths[causal & p0$open & !open2],
+       abre    = p0$paths[!p0$open & open2],
+       fuera   = setdiff(controles_M2, c(x, names(d0))))
+})
+
+tibble(Pregunta = paste0("`", names(dags), "` → `inlf`"),
+       `Con U latente` = map_chr(ajuste_conU, \(s) if (length(s) == 0) "No identificado" else "Identificado"),
+       `Ajuste si U se midiera` = map_chr(ajuste_sinU, \(s) paste0("{", paste(s, collapse = ", "), "}")),
+       `Guiada por el DAG (sin U)` = map_chr(names(dags), \(x) paste(c(x, ajuste_obs[[x]]), collapse = " + ")),
+       `Lo que M.2 hace de más` = map_chr(caminos_M2, \(cm) paste(c(
+         if (length(cm$bloquea)) paste0("**bloquea** ", paste(flechas(cm$bloquea), collapse = "; ")),
+         if (length(cm$abre)) paste0("**abre** ", paste(flechas(cm$abre), collapse = "; ")),
+         if (length(cm$fuera)) paste0("controla ", paste(cm$fuera, collapse = ", "),
+                                       ifelse(length(cm$fuera) == 1, " (no está en el DAG)", " (no están en el DAG)"))),
+         collapse = "<br>"))) |>
+  kable(align = "lllll")
+```
+
+::: ojo
+**Ojo:** con $U$ latente, `adjustmentSets()` no encuentra **ningún** conjunto válido. La versión "sin latent" **supone que** $U$ se mide; como no está en los datos, la especificación guiada sólo cierra las puertas traseras **observables**.
+:::
+
+::: notes
+**Texto de apoyo para el expositor:** este es el puente entre los DAGs de la sección III y las regresiones. Para cada pregunta pedimos a `dagitty` el conjunto mínimo de controles que cierra todas las puertas traseras. Con $U$ no observada la respuesta es "ninguno": ninguna regresión con estos datos identifica el efecto. Si fingimos que $U$ se mide, el conjunto aparece; nos quedamos con su parte observable. La última columna la calcula `paths()`: compara qué caminos están abiertos sin controles y con los controles de M.2.
+:::
+
+#### Ejemplo 1: ¿los hijos pequeños reducen la participación? (`kidslt6`) {.smaller}
+
+```{r}
+#| label: sensibilidad_kids
+#| echo: true
+
+ape_logit <- function(f, x) {     # APE (logit) de x en la especificación f, con EE (método delta)
+  m <- glm(f, data = mroz, family = binomial(link = "logit"))
+  summary(margins(m, variables = x))[, c("AME", "SE", "lower", "upper")]
+}
+f_M2 <- inlf ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6
+tab_ej <- expand_grid(pregunta = names(dags),
+                      espec = c("Sólo X (ingenua)", "Guiada por el DAG", "Modelo completo M.2")) |>
+  mutate(formula = map2(pregunta, espec, \(x, e) switch(e,
+           "Sólo X (ingenua)"    = reformulate(x, "inlf"),
+           "Guiada por el DAG"   = reformulate(c(x, ajuste_obs[[x]]), "inlf"),
+           "Modelo completo M.2" = f_M2)),
+         res = map2(formula, pregunta, ape_logit)) |>
+  unnest(res)
+```
+
+```{r}
+#| label: ej_tabla_kids
+#| echo: false
+
+ape_de <- function(x, e, col = "AME") tab_ej[[col]][tab_ej$pregunta == x & tab_ej$espec == e]
+tabla_espec <- function(x) {
+  tab_ej |>
+    filter(pregunta == x) |>
+    transmute(`Especificación` = espec,
+              Controles = map_chr(formula, \(f) {
+                v <- setdiff(all.vars(f), c("inlf", x))
+                if (length(v) == 0) "ninguno" else paste0(paste(v, collapse = ", "), ifelse("exper" %in% v, " (y exper²)", ""))
+              }),
+              `APE (pp)` = pp(AME, 2), `EE (pp)` = pp(SE, 2),
+              `IC 95% (pp)` = paste0("[", pp(lower, 2), ", ", pp(upper, 2), "]")) |>
+    kable(align = "llrrr")
+}
+# Paso intermedio: a la especificación guiada se le agrega sólo exper (mediador y colisionador)
+kids_mas_exper <- ape_logit(update(reformulate(c("kidslt6", ajuste_obs$kidslt6), "inlf"),
+                                   . ~ . + exper + I(exper^2)), "kidslt6")
+tabla_espec("kidslt6")
+```
+
+-   **Ingenua → guiada** (`r pp(ape_de("kidslt6", "Sólo X (ingenua)"))` → `r pp(ape_de("kidslt6", "Guiada por el DAG"))` pp): las mujeres jóvenes tienen más hijos pequeños **y** participan más (`age` es confusor); sin controlarla, la comparación ingenua acerca el efecto a cero.
+-   **Guiada → M.2** (`r pp(ape_de("kidslt6", "Guiada por el DAG"))` → `r pp(ape_de("kidslt6", "Modelo completo M.2"))` pp): M.2 agrega `exper`, que bloquea el canal `kidslt6 → exper → inlf` y abre `kidslt6 → exper ← U → inlf`. Con **sólo** `exper` añadido el APE ya es `r pp(kids_mas_exper$AME)` pp.
+
+::: notes
+**Texto de apoyo para el expositor:** el código estima las nueve regresiones del ejercicio (tres preguntas × tres especificaciones) con la misma función; la especificación "guiada" sale directamente de `adjustmentSets()`, no la escribimos a mano. Para kidslt6, el salto grande ocurre al controlar la edad (confusor). El movimiento de vuelta al pasar a M.2 es casi todo por la experiencia, que en este DAG es mediador y colisionador a la vez: controlarla quita parte del efecto y además abre un camino espurio por $U$.
+:::
+
+#### Ejemplo 2: ¿la educación aumenta la participación? (`educ`) {.smaller}
+
+-   DAG `dag_educ`: confusor `age`; mediadores `exper`, `kidslt6`, `nwifeinc`; colisionador `lwage` (no se controla); $U$ (habilidad) no observada.
+
+```{r}
+#| label: ej_tabla_educ
+#| echo: false
+
+tabla_espec("educ")
+```
+
+-   ¿Qué pasa si a la especificación guiada le agregamos **un mediador a la vez**?
+
+```{r}
+#| label: ej_canales_educ
+#| echo: false
+
+f_educ_dag <- reformulate(c("educ", ajuste_obs$educ), "inlf")
+canales_educ <- tibble(
+  paso = c("Nada (guiada por el DAG)", "+ exper, exper²", "+ kidslt6", "+ nwifeinc", "+ los tres y kidsge6 (= M.2)"),
+  formula = list(f_educ_dag,
+                 update(f_educ_dag, . ~ . + exper + I(exper^2)),
+                 update(f_educ_dag, . ~ . + kidslt6),
+                 update(f_educ_dag, . ~ . + nwifeinc),
+                 f_M2)) |>
+  mutate(res = map(formula, \(f) ape_logit(f, "educ"))) |>
+  unnest(res)
+canal_educ <- function(k) canales_educ$AME[k]
+
+canales_educ |>
+  transmute(`Se agrega a la guiada` = paso, `APE de educ (pp)` = pp(AME, 2), `EE (pp)` = pp(SE, 2)) |>
+  kable(align = "lrr")
+```
+
+#### Ejemplo 2: ¿por qué casi no cambia... y por qué eso **no** valida a M.2? {.smaller}
+
+-   **Ingenua ≈ guiada** (`r pp(ape_de("educ", "Sólo X (ingenua)"), 2)` vs `r pp(ape_de("educ", "Guiada por el DAG"), 2)` pp): la única puerta trasera observable pasa por `age`, que se correlaciona poco con `educ` (r = `r fmt(cor(mroz$age, mroz$educ), 2)`).
+-   **M.2 controla tres mediadores** (`exper`, `kidslt6`, `nwifeinc`): su APE de `educ` es un efecto **directo** (lo que queda de la educación fijando experiencia, hijos e ingreso del esposo), no el efecto **total** que pide la pregunta.
+-   Según el DAG, los canales tienen **signos opuestos**:
+    -   `educ → exper → inlf` es un canal **positivo**: al bloquearlo el APE **baja** a `r pp(canal_educ(2), 2)` pp.
+    -   `educ → nwifeinc → inlf` es **negativo** (más educación → esposo con más ingreso → menos participación): al bloquearlo el APE **sube** a `r pp(canal_educ(4), 2)` pp.
+-   En M.2 los bloqueos se compensan: `r pp(ape_de("educ", "Modelo completo M.2"), 2)` pp, casi lo mismo que la guiada.
+
+::: ojo
+**Ojo:** que el coeficiente sea estable **no** prueba que la especificación sea correcta. Aquí M.2 coincide con la guiada por una compensación de canales, y responde otra pregunta (efecto directo, no total).
+:::
+
+::: notes
+**Texto de apoyo para el expositor:** es el ejemplo más útil para discutir "malos controles". Si sólo miráramos la tabla de tres especificaciones diríamos que "todo da igual". La tabla de mediadores muestra que no: cada mediador mueve el APE en una dirección distinta y el resultado de M.2 es una suma de bloqueos que casualmente se cancela. Recordar que $U$ (habilidad) sigue abierta en todas las columnas.
+:::
+
+#### Ejemplo 3: ¿el ingreso del esposo reduce la participación? (`nwifeinc`) {.smaller}
+
+-   DAG `dag_ingreso`: confusor `educ`; $U$ (preferencias del hogar) no observada. `age`, `exper`, `kidslt6` y `kidsge6` **no aparecen** en ese DAG. Efectos en pp por cada mil dólares.
+
+```{r}
+#| label: ej_tabla_nwifeinc
+#| echo: false
+
+tabla_espec("nwifeinc")
+```
+
+-   ¿Qué variable de M.2 mueve el APE respecto de la especificación guiada?
+
+```{r}
+#| label: ej_pasos_nwifeinc
+#| echo: false
+
+f_nw_dag <- reformulate(c("nwifeinc", ajuste_obs$nwifeinc), "inlf")
+pasos_nw <- tibble(
+  paso = c("Nada (guiada por el DAG)", "+ age", "+ kidslt6, kidsge6", "+ exper, exper²", "+ todo lo anterior (= M.2)"),
+  formula = list(f_nw_dag,
+                 update(f_nw_dag, . ~ . + age),
+                 update(f_nw_dag, . ~ . + kidslt6 + kidsge6),
+                 update(f_nw_dag, . ~ . + exper + I(exper^2)),
+                 f_M2)) |>
+  mutate(res = map(formula, \(f) ape_logit(f, "nwifeinc"))) |>
+  unnest(res)
+paso_nw <- function(k) pasos_nw$AME[k]
+
+pasos_nw |>
+  transmute(`Se agrega a la guiada` = paso, `APE de nwifeinc (pp)` = pp(AME, 2), `EE (pp)` = pp(SE, 2)) |>
+  kable(align = "lrr")
+```
+
+#### Ejemplo 3: lectura, y la idea clave del ejercicio {.smaller}
+
+:::::: columns
+::: {.column width="50%"}
+-   **Ingenua → guiada** (`r pp(ape_de("nwifeinc", "Sólo X (ingenua)"), 2)` → `r pp(ape_de("nwifeinc", "Guiada por el DAG"), 2)` pp por mil USD; `r pp(10 * ape_de("nwifeinc", "Guiada por el DAG"), 1)` pp por 10 mil): `educ` es un confusor **positivo**: más educación ↔ esposo con más ingreso (r = `r fmt(cor(mroz$educ, mroz$nwifeinc), 2)`) **y** más participación. Sin controlarla, la comparación ingenua acerca el efecto a cero.
+-   **Guiada → M.2** (`r pp(ape_de("nwifeinc", "Guiada por el DAG"), 2)` → `r pp(ape_de("nwifeinc", "Modelo completo M.2"), 2)`): el cambio viene sobre todo de `exper` (`r pp(paso_nw(4), 2)` al agregarla sola). Si un hogar con más ingreso hizo que la esposa acumulara menos experiencia (`nwifeinc → exper → inlf`), `exper` es **mediador** y M.2 se queda con un efecto directo. Ese canal **no** está en `dag_ingreso`: el resultado obliga a ampliar el DAG.
+:::
+
+:::: {.column width="50%"}
+| Variable   | kidslt6 → inlf          | educ → inlf     | nwifeinc → inlf |
+|:-----------|:------------------------|:----------------|:----------------|
+| `age`      | Confusor                | Confusor        | (no está)       |
+| `educ`     | Confusor                | **Tratamiento** | Confusor        |
+| `nwifeinc` | Confusor                | Mediador        | **Tratamiento** |
+| `kidslt6`  | **Tratamiento**         | Mediador        | (no está)       |
+| `exper`    | Mediador y colisionador | Mediador        | (no está)       |
+
+::: idea
+**Idea clave:** la misma variable (p. ej. `nwifeinc`) es **confusor** en una pregunta y **mediador** en otra. No existe "el" conjunto de controles correcto: lo decide el DAG de **cada** pregunta.
+:::
+::::
+::::::
+
+::: notes
+**Texto de apoyo para el expositor:** la tabla de la derecha resume los papeles que asignamos en los tres DAGs de la sección III. Leerla por filas: `nwifeinc` hay que controlarla si la pregunta es sobre hijos, no hay que controlarla si la pregunta es sobre educación, y es el tratamiento en su propia pregunta. Una sola regresión "con todo" (M.2) no puede respetar las tres reglas a la vez. Además, el ejemplo 3 muestra que los datos pueden sugerir canales que el DAG no dibujó (experiencia): eso es una invitación a revisar el DAG, no a agregar controles a ciegas.
+:::
+
+#### Resumen: tres preguntas × tres especificaciones {.smaller}
+
+```{r}
+#| label: ej_resumen
+#| echo: false
+#| fig-width: 13
+#| fig-height: 5.2
+
+etq_preg <- c(kidslt6  = "kidslt6 → inlf  (pp por hijo < 6)",
+              educ     = "educ → inlf  (pp por año)",
+              nwifeinc = "nwifeinc → inlf  (pp por mil USD)")
+col_espec <- c("Sólo X (ingenua)" = col_gris, "Guiada por el DAG" = col_dorado,
+               "Modelo completo M.2" = col_azul)
+
+tab_ej |>
+  mutate(pregunta = factor(etq_preg[pregunta], levels = etq_preg),
+         espec = factor(espec, levels = rev(names(col_espec)))) |>
+  ggplot(aes(x = 100 * AME, y = espec, colour = espec)) +
+  geom_pointrange(aes(xmin = 100 * lower, xmax = 100 * upper), size = 1, linewidth = 1.5) +
+  geom_text(aes(label = pp(AME, 2)), vjust = -1.1, size = 5, colour = "grey15") +
+  facet_wrap(~pregunta, scales = "free_x") +
+  scale_colour_manual(values = col_espec, guide = "none") +
+  scale_y_discrete(expand = expansion(add = c(0.5, 0.8))) +
+  labs(title = "APE del logit según el conjunto de controles",
+       subtitle = "Punto: APE; barra: IC 95% (método delta, margins). Cada panel con su propia escala",
+       x = "Efecto sobre P(inlf = 1), en pp", y = NULL) +
+  tema_unam(16) +
+  theme(strip.text = element_text(face = "bold", size = 15), panel.spacing.x = unit(1.5, "lines"))
+```
+
+-   La especificación **guiada** es distinta en cada pregunta; **M.2** es la misma regresión para las tres. Las filas no son versiones "más o menos completas" del mismo número: cada una responde una pregunta distinta (efecto total con cierto conjunto de supuestos, o efecto directo).
+
+#### Qué se concluye y qué **no** se concluye {.smaller}
+
+::::: columns
+::: {.column width="50%"}
+**Sí se concluye**
+
+-   El conjunto de controles **cambia la respuesta**: el APE de `kidslt6` va de `r pp(ape_de("kidslt6", "Sólo X (ingenua)"))` a `r pp(ape_de("kidslt6", "Guiada por el DAG"))` pp y el de `nwifeinc` de `r pp(ape_de("nwifeinc", "Modelo completo M.2"), 2)` a `r pp(ape_de("nwifeinc", "Guiada por el DAG"), 2)` pp según qué controlemos.
+-   Controlar un **mediador** cambia la pregunta (de efecto total a efecto directo). En M.2 cada coeficiente responde una pregunta distinta de la que plantea su DAG.
+-   Una variable cambia de papel entre preguntas: no hay una regresión "con todo" que responda todas a la vez.
+:::
+
+::: {.column width="50%"}
+**No se concluye**
+
+-   Que la especificación guiada sea **causal**: con $U$ latente no hay conjunto de ajuste válido. Sólo cerramos las puertas traseras **observables**; la de $U$ sigue abierta.
+-   Que un coeficiente estable valide un modelo (ejemplo de `educ`).
+-   Que el DAG sea el correcto: es un **supuesto**. Otro DAG (p. ej. con `nwifeinc → exper`) implica otra especificación.
+-   Que logit o MPL cambien esto: la forma funcional no resuelve la identificación.
+:::
+:::::
+
+::: fuente
+Huntington-Klein, *The Effect*, caps. 6–8 (caminos, puertas traseras y qué controlar); Wooldridge (2010), cap. 15 (efectos parciales promedio).
+:::
+
+::: notes
+**Texto de apoyo para el expositor:** cerrar con la pregunta "¿cuál de las tres columnas es la causal?". La respuesta honesta: ninguna está garantizada, porque $U$ no se observa. Lo que sí podemos defender es que la especificación guiada es la que corresponde a la pregunta planteada **dado** el DAG, y que M.2 no es "más completo" sino una pregunta distinta. Para identificar el efecto con $U$ abierta hace falta un diseño (experimento, variable instrumental, discontinuidad, panel), tema de otros módulos.
+:::
+
+## VIII. Cierre {.seccion background-color="#303864"}
+
+Comparación, errores comunes y resumen
+
+#### Conclusiones generales {.smaller}
+
+*Comparativa general de los modelos de respuesta binaria*
+
+-   **MPL:** rápido; coeficientes interpretables directamente como cambios en probabilidad, pero puede predecir probabilidades inválidas (\<0 o \>1) y es heterocedástico (EE robustos).
+
+-   **Probit y Logit:** predicen probabilidades en $(0,1)$ y modelan la no linealidad; requieren calcular **efectos parciales**.
+
+-   **Logit:** coeficientes en log-odds; fácil convertir a **odds ratio**.
+
+-   **Probit:** coeficientes en unidades de la variable latente con error normal.
+
+#### Conclusiones generales: la imagen que hay que recordar {.smaller}
+
+```{r}
+#| label: plot_final
+#| echo: false
+#| fig-width: 11
+#| fig-height: 5.6
+
+g_sim
+```
+
+#### ¿Cuál modelo elegir para una variable binaria? {.smaller}
+
+| Criterio | MPL | Logit | Probit |
+|------------------|------------------|------------------|------------------|
+| **Estimación** | Muy fácil (MCO) | Máxima verosimilitud | Máxima verosimilitud |
+| **Probabilidades en \[0,1\]** | No garantizado | Siempre | Siempre |
+| **Interpretación directa** | Coef. = cambios en prob. | Coef. en log-odds (odds ratio) | Coef. en unidades de $y^*$ |
+| **Varianza del error** | Heterocedástica → EE robustos | Implícita en el modelo | Implícita en el modelo |
+| **Efecto parcial** | Constante | Varía con $\mathbf{x}$ | Varía con $\mathbf{x}$ |
+| **Odds ratio** | No aplica | Sí | No |
+| **Uso típico** | Efectos promedio, modelos con EF o VI | Muy común; odds | Variable latente normal; base de Heckman/Tobit |
+
+#### Recomendaciones {.smaller}
+
+-   Usar **MPL** para exploración inicial o cuando el interés es un **efecto promedio** (con EE robustos); revisar cuántas predicciones caen fuera de $[0,1]$.
+-   **Logit** si quieres interpretar en términos de **odds**.
+-   **Probit** si el error se supone **normal** o si hay una variable latente subyacente (y como base de Tobit y Heckman, próximos temas).
+-   En cualquier caso, reporta **APE** en pp y compáralos entre modelos.
+
+::: idea
+**Lo más importante:** la elección MPL/probit/logit es de **forma funcional**. La lectura **causal** depende del **diseño** (qué puertas traseras cerramos), no del modelo.
+:::
+
+#### Errores comunes {.smaller}
+
+::: ojo
+1.  Leer un $\hat\beta$ de probit/logit como cambio en la probabilidad ("−1.44 → −144 pp").
+2.  Decir "4%" cuando el efecto es de **4 puntos porcentuales**.
+3.  Confundir cambio en los **odds** con cambio en la **probabilidad**.
+4.  Comparar coeficientes entre logit y probit (tienen escalas distintas); comparar **APE**.
+5.  Usar EE clásicos en el MPL (es heterocedástico por construcción).
+6.  Controlar por **mediadores** o **colisionadores** (p. ej. salario observado sólo para quienes trabajan).
+7.  Llamar "efecto causal" a una asociación condicional sin enunciar el supuesto de identificación.
+8.  Usar el mismo conjunto de controles ("todo lo disponible") para preguntas causales distintas: cada pregunta tiene su DAG.
+:::
+
+#### Resumen {.smaller}
+
+| Concepto | MPL | Probit | Logit |
+|------------------|------------------|------------------|------------------|
+| $P(y=1\mid\mathbf{x})$ | $\mathbf{x}\boldsymbol\beta$ | $\Phi(\mathbf{x}\boldsymbol\beta)$ | $\Lambda(\mathbf{x}\boldsymbol\beta)$ |
+| Estimador | MCO + EE robustos | MV | MV |
+| $\partial p(\mathbf{x})/\partial x_j$ | $\beta_j$ | $\phi(\mathbf{x}\boldsymbol\beta)\beta_j$ | $\Lambda(\mathbf{x}\boldsymbol\beta)[1-\Lambda(\mathbf{x}\boldsymbol\beta)]\beta_j$ |
+| Resumen del efecto | $\hat\beta_j$ | APE / PEA | APE / PEA, odds ratio $e^{\beta_j}$ |
+| En R | `lm()` + `vcovHC()` | `glm(..., binomial("probit"))` + `margins()` | `glm(..., binomial("logit"))` + `margins()` |
+
+-   **Identificación:** en los tres, la lectura causal requiere que no queden puertas traseras abiertas (independencia condicional) y no controlar por mediadores ni colisionadores.
+
+#### Referencias {.smaller}
+
+-   Angrist, J. D. & Evans, W. N. (1998). Children and Their Parents' Labor Supply: Evidence from Exogenous Variation in Family Size. *American Economic Review*, 88(3), 450–477.
+-   Angrist, J. D. & Pischke, J.-S. (2009). *Mostly Harmless Econometrics: An Empiricist's Companion*. Princeton University Press.
+-   Huntington-Klein, N. (2021). *The Effect: An Introduction to Research Design and Causality*. Chapman & Hall/CRC. Versión en línea: <https://theeffectbook.net> (caps. 6–8).
+-   Mroz, T. A. (1987). The Sensitivity of an Empirical Model of Married Women's Hours of Work to Economic and Statistical Assumptions. *Econometrica*, 55(4), 765–799.
+-   Wooldridge, J. M. (2009). *Introductory Econometrics: A Modern Approach* (4a ed.). South-Western Cengage Learning.
+-   Wooldridge, J. M. (2010). *Econometric Analysis of Cross Section and Panel Data* (2a ed.). MIT Press. Cap. 15.

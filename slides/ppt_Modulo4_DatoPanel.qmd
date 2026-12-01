@@ -1,0 +1,2114 @@
+---
+title: "Diplomado Econometría Modulo IV:<br> Modelos de Datos Panel Estáticos"
+subtitle: "Universidad Nacional Autónoma de México (UNAM)<br>Facultad de Economía"
+author: "Mtro. Diego Sánchez Rojas"
+editor: visual
+title-slide-attributes:
+  data-background-color: "#303864"
+execute:
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    fig.align: center
+    dpi: 120
+format:
+  revealjs:
+    theme: [default, unam.scss]
+    center-subtitle-slide: false
+    slide-number: c/t
+    self-contained: true
+    slide-level: 4
+    incremental: false
+    fig-width: 10
+    fig-height: 5.5
+    include-in-header:
+      text: |
+        <style>
+        .reveal .slides section.seccion h2 { color: #FFFFFF; border-bottom: 4px solid #F5CD3D; padding-bottom: .2em; }
+        .reveal .slides section.seccion p { color: #F5CD3D; }
+        .reveal .slides section.seccion strong { color: #FFFFFF; }
+        .reveal .fuente { font-size: 0.6em; color: #5E5E5E; margin-top: 0.6em; }
+        .reveal .pregunta { border: 2px dashed #303864; padding: .4em .8em; border-radius: 6px; margin: .5em 0; }
+        .reveal .definicion code { color: #F5CD3D; background: transparent; }
+        .reveal .nota-pie { font-size: 0.6em; color: #5E5E5E; }
+        .reveal .cell-output pre code { line-height: 1.15; max-height: 520px; }
+        .reveal table { font-size: 0.72em; }
+        </style>
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Paquetes (los de los scripts de panel + los necesarios para DAGs y gráficas)
+if (!require(pacman, quietly = TRUE)) {install.packages('pacman')}
+library(pacman)
+p_load('causaldata', 'wooldridge', 'tidyverse', 'plm', 'fixest', 'lmtest', 'sandwich',
+       'ggdag', 'dagitty', 'patchwork', 'knitr')
+
+# Paleta UNAM para todas las gráficas
+col_azul    <- "#303864"
+col_azul_os <- "#182038"
+col_dorado  <- "#F5CD3D"
+col_gris    <- "#8C8C8C"
+col_gris_cl <- "#C8C8C8"
+pal_5 <- c(col_azul, col_dorado, col_gris, "#8E95B5", "#B8860B")
+
+tema_unam <- function(base_size = 16) {
+  theme_minimal(base_size = base_size) +
+    theme(plot.title = element_text(face = "bold", colour = col_azul),
+          plot.subtitle = element_text(colour = "grey30"),
+          legend.position = "bottom",
+          panel.grid.minor = element_blank())
+}
+
+# Formato de números para el texto
+# (round(...) + 0 convierte -0 en 0 y evita el glifo "-0.00")
+fmt <- function(x, d = 3) formatC(round(as.numeric(x), d) + 0, format = "f", digits = d, big.mark = ",")
+pp  <- function(x, d = 1) formatC(round(100 * as.numeric(x), d) + 0, format = "f", digits = d)
+pval <- function(p) ifelse(p < 0.001, "< 0.001", fmt(p, 3))
+
+# DAGs con colores por rol (convenciones de Huntington-Klein, The Effect, caps. 6-8):
+# nodo cuadrado = variable controlada por el estimador; flechas punteadas = variable no observada;
+# flechas grises claras = caminos que el estimador cierra.
+roles_col <- c("Tratamiento"            = col_dorado,
+               "Resultado"              = col_azul,
+               "Constante en el tiempo" = "#8E95B5",
+               "Choque común (año)"     = "#D9D9D9",
+               "Varía en el tiempo"     = "#5E5E5E",
+               "Resultado pasado"       = "#F3E9C2")
+
+dibuja_dag <- function(dag, roles, etiquetas = NULL, controlados = character(0),
+                       latentes = character(0), titulo = NULL, subtitulo = NULL,
+                       tam_nodo = 31, tam_texto = 3.7, leyenda = TRUE) {
+  td <- tidy_dagitty(dag)
+  td$data <- td$data |>
+    mutate(rol = factor(roles[name], levels = names(roles_col)),
+           etiqueta = if (is.null(etiquetas)) name else coalesce(etiquetas[name], name),
+           color_texto = ifelse(rol %in% c("Resultado", "Varía en el tiempo"), "white", "black"),
+           estado = factor(ifelse(name %in% controlados, "Controlado por el estimador", "No controlado"),
+                           levels = c("No controlado", "Controlado por el estimador")),
+           linea = ifelse(name %in% latentes, "dashed", "solid"),
+           col_arista = ifelse(name %in% controlados, "grey78", "grey25"))
+  ggplot(td, aes(x = x, y = y, xend = xend, yend = yend)) +
+    geom_dag_edges(aes(edge_linetype = linea, edge_colour = col_arista), edge_width = 0.8,
+                   start_cap = ggraph::circle(tam_nodo * 0.37, "mm"),
+                   end_cap = ggraph::circle(tam_nodo * 0.37, "mm"),
+                   arrow_directed = grid::arrow(length = grid::unit(9, "pt"), type = "closed")) +
+    ggraph::scale_edge_linetype_identity() +
+    ggraph::scale_edge_colour_identity() +
+    geom_dag_point(aes(fill = rol, shape = estado), size = tam_nodo, colour = "grey20", stroke = 1) +
+    geom_dag_text(aes(label = etiqueta, colour = I(color_texto)), size = tam_texto, fontface = "bold") +
+    scale_fill_manual(values = roles_col, name = NULL, drop = TRUE) +
+    scale_shape_manual(values = c("No controlado" = 21, "Controlado por el estimador" = 22),
+                       name = NULL, drop = FALSE,
+                       guide = if (length(controlados) > 0) "legend" else "none") +
+    labs(title = titulo, subtitle = subtitulo) +
+    theme_dag(base_size = 15) +
+    theme(legend.position = if (leyenda) "bottom" else "none", legend.box = "vertical",
+          plot.title = element_text(colour = col_azul, face = "bold"),
+          plot.subtitle = element_text(colour = "grey30")) +
+    guides(fill = guide_legend(nrow = 1, override.aes = list(shape = 21, size = 7)),
+           shape = if (length(controlados) > 0)
+             guide_legend(override.aes = list(size = 7, fill = "#8E95B5")) else "none") +
+    scale_x_continuous(expand = expansion(mult = 0.14)) +
+    scale_y_continuous(expand = expansion(mult = c(0.18, 0.28))) +
+    coord_cartesian(clip = "off")
+}
+
+# Datos de la clase
+data("organ_donations", package = "causaldata")   # Kessler y Roth (2014)
+data("gapminder", package = "causaldata")         # esperanza de vida y PIB per cápita
+data("wagepan", package = "wooldridge")           # Vella y Verbeek (1998)
+```
+
+#### Contenido
+
+**I.** Datos panel: qué son y cómo se organizan (wide y long)
+
+**II.** Heterogeneidad no observada: el problema de la variable omitida y su **diagrama causal**
+
+**III.** Pooled OLS (POLS) y errores estándar agrupados por individuo
+
+**IV.** Efectos fijos (FE): la transformación *within*
+
+**V.** Efectos fijos de dos vías (TWFE) y el puente a diferencias en diferencias
+
+**VI.** Efectos aleatorios (RE) y la prueba de Hausman
+
+**VII.** Ejercicio final: del DAG al estimador
+
+**VIII.** Cierre: conclusiones, errores comunes y resumen
+
+::: fuente
+Notación: Wooldridge (2010), *Econometric Analysis of Cross Section and Panel Data*, 2a ed., cap. 7 (sec. 7.8, POLS) y cap. 10 (efectos aleatorios y fijos). DAGs y efectos fijos: Huntington-Klein (2021), *The Effect*, caps. 6–8 y 16.
+:::
+
+#### Objetivos de aprendizaje
+
+Al final de la sesión podrás:
+
+1.  Distinguir paneles **balanceados** y **desbalanceados**, y pasar datos de formato **wide** a **long** (y al revés) en R.
+2.  Escribir el **modelo de efectos no observados** $y_{it} = \mathbf{x}_{it}\boldsymbol\beta + c_i + u_{it}$ y explicar cuándo POLS es consistente.
+3.  Explicar qué hace la transformación *within* (**demeaning**) y estimar **FE** y **TWFE** con `plm()` y `feols()`.
+4.  Usar un **DAG** para decir qué puertas traseras cierran los efectos fijos (constantes en el tiempo) y cuáles **no** (confusores que varían en el tiempo, causalidad inversa).
+5.  Escribir **RE** como un punto intermedio entre POLS y FE (vía $\theta$) e interpretar la prueba de **Hausman** en clave causal.
+6.  Elegir y justificar **errores estándar agrupados por individuo** en un panel.
+
+## I. Datos panel {.seccion background-color="#303864"}
+
+¿Qué ganamos al observar a las **mismas** unidades varias veces?
+
+#### ¿Qué son los datos panel? {.smaller}
+
+::: definicion
+**Datos panel (longitudinales):** observaciones repetidas de las **mismas** unidades $i = 1, \dots, N$ (personas, empresas, estados, países) en varios periodos $t = 1, \dots, T$. Cada dato lleva dos subíndices: $y_{it}$ es el valor de $y$ para la unidad $i$ en el periodo $t$.
+:::
+
+-   También se les llama **datos longitudinales** o series de tiempo transversales (*cross-sectional time series*).
+-   **Objetivo:** analizar el comportamiento de una variable y los factores que influyen en ella **entre unidades** y **a lo largo del tiempo**.
+-   No es lo mismo que **cortes transversales agrupados** (*pooled cross sections*): ahí cada periodo es una muestra **distinta** de personas.
+
+::: idea
+**La ventaja central** (y el hilo de esta clase): con datos panel podemos comparar a cada unidad **consigo misma** en distintos momentos. Eso permite "controlar" características que no medimos, siempre que sean constantes en el tiempo.
+:::
+
+#### Ejemplo 1: donación de órganos por estado de EE. UU. {.smaller}
+
+```{r}
+#| label: g-organos
+#| echo: false
+#| fig-height: 4.8
+
+od <- organ_donations |>
+  mutate(California = State == "California",
+         Treated    = California & Quarter_Num >= 4)   # elección activa desde el 3er trimestre de 2011
+
+etq_trim <- c("T4-2010", "T1-2011", "T2-2011", "T3-2011", "T4-2011", "T1-2012")
+media_otros <- od |> filter(!California) |> group_by(Quarter_Num) |> summarise(Rate = mean(Rate))
+
+ggplot(od, aes(Quarter_Num, Rate)) +
+  geom_line(aes(group = State), colour = col_gris_cl, linewidth = 0.6) +
+  geom_line(data = media_otros, colour = col_azul, linewidth = 1.6, linetype = "dashed") +
+  geom_line(data = filter(od, California), colour = col_dorado, linewidth = 2) +
+  geom_point(data = filter(od, California), colour = col_dorado, size = 3) +
+  geom_vline(xintercept = 3.5, linetype = "dotted", colour = "grey30") +
+  annotate("label", x = 3.6, y = 0.86, label = "California cambia a\n\"elección activa\"",
+           hjust = 0, size = 4.2, label.size = 0, fill = "white", colour = "grey20") +
+  scale_x_continuous(breaks = 1:6, labels = etq_trim) +
+  labs(title = "Tasa trimestral de registro como donante, por estado",
+       subtitle = "Dorado: California. Azul discontinuo: promedio de los otros estados. Gris: cada estado",
+       x = NULL, y = "Tasa de donación") +
+  tema_unam(15)
+```
+
+-   `organ_donations` (paquete `causaldata`): `r n_distinct(od$State)` estados observados en `r n_distinct(od$Quarter)` trimestres, del estudio de Kessler y Roth (2014) sobre cómo la forma de pedir el consentimiento afecta el registro de donantes. Lo retomaremos al conectar **TWFE** con **diferencias en diferencias**.
+
+::: fuente
+Kessler y Roth (2014); Huntington-Klein (2021), cap. 18, usa estos datos para ilustrar diferencias en diferencias.
+:::
+
+#### Ejemplo 2: salarios de hombres jóvenes (Vella y Verbeek, 1998) {.smaller}
+
+```{r}
+#| label: g-wagepan
+#| echo: false
+#| fig-height: 4.8
+
+media_anual <- wagepan |> group_by(year) |> summarise(lwage = mean(lwage))
+
+ggplot(wagepan, aes(year, lwage)) +
+  geom_line(aes(group = nr), colour = col_gris_cl, alpha = 0.35) +
+  geom_line(data = media_anual, colour = col_dorado, linewidth = 2.2) +
+  geom_point(data = media_anual, colour = col_dorado, size = 3.5) +
+  scale_x_continuous(breaks = 1980:1987) +
+  labs(title = "Trayectorias individuales y promedio anual del salario",
+       subtitle = "Gris: cada hombre (una línea por persona). Dorado: promedio de cada año",
+       x = "Año", y = "log(salario por hora)") +
+  tema_unam(15)
+```
+
+-   `wagepan` (paquete `wooldridge`): `r n_distinct(wagepan$nr)` hombres observados cada año de `r min(wagepan$year)` a `r max(wagepan$year)`. Pregunta que nos acompañará: **¿cuánto aumenta el salario por pertenecer a un sindicato?** Las líneas grises muestran que hay mucha diferencia **entre** personas y bastante menos **dentro** de cada persona.
+
+#### Tipos de paneles: micro/macro y balanceado/desbalanceado {.smaller}
+
+:::::: columns
+::: {.column width="50%"}
+-   **Micro panel:** $N$ grande y $T$ corto. Encuestas como la ENNViH o la ENOE (INEGI), las *National Longitudinal Surveys* (EE. UU.) o encuestas laborales de Canadá.
+-   **Macro panel:** $T$ largo y $N$ relativamente pequeño. Censos y encuestas agregados por estado; datos de países del Banco Mundial, la OCDE, etc.
+
+::: definicion
+**Panel balanceado:** todas las unidades se observan en todos los periodos, $n = N \times T$. **Desbalanceado:** faltan algunas combinaciones $(i,t)$, $n < N \times T$ (atrición, entrada tardía, datos faltantes).
+:::
+:::
+
+::: {.column width="50%"}
+```{r}
+#| label: tab-pdim
+#| echo: false
+
+dims <- function(d, idx, nom) {
+  p <- pdim(pdata.frame(as.data.frame(d), index = idx))
+  tibble(Datos = nom, `N (unidades)` = p$nT$n, `T (periodos)` = p$nT$T,
+         `n (obs.)` = p$nT$N, Balanceado = ifelse(p$balanced, "Sí", "No"))
+}
+bind_rows(dims(organ_donations, c("State", "Quarter"), "organ_donations"),
+          dims(gapminder, c("country", "year"), "gapminder"),
+          dims(wagepan, c("nr", "year"), "wagepan")) |>
+  kable(align = "lrrrc")
+```
+
+-   Los tres paneles de la clase son **balanceados** (`plm::pdim()` lo verifica).
+-   **Datos completos vs. incompletos:** un panel planeado como balanceado se vuelve desbalanceado si no se logra observar a todos en todos los periodos.
+:::
+::::::
+
+::: notes
+Señalar que `pdim()` es lo primero que conviene correr con cualquier panel: dice N, T, n y si está balanceado. Comentar que wagepan es balanceado "por construcción": Vella y Verbeek se quedaron con hombres que trabajaron todos los años. Eso es una selección de la muestra (volveremos a ella al hablar de colisionadores).
+:::
+
+#### Dos formatos: wide (amplio) y long (largo) {.smaller}
+
+:::::: columns
+::: {.column width="50%"}
+**Wide:** una fila por unidad; cada variable en cada periodo ocupa **su propia columna**.
+
+| ID | Estres_0m | Estres_3m | Estres_6m | Sueno_0m | Sueno_3m | Sueno_6m |
+|----|-----------|-----------|-----------|----------|----------|----------|
+| 1  | 7         | 6         | 5         | 6.5      | 7.0      | 7.5      |
+| 2  | 8         | 7         | 6         | 5.5      | 6.0      | 6.5      |
+| 3  | 5         | 6         | 4         | 7.0      | 6.5      | 7.5      |
+
+-   Común en macro paneles (más columnas que filas).
+-   Cómodo para estadística descriptiva por unidad.
+:::
+
+::: {.column width="50%"}
+**Long:** una fila por **unidad–periodo**; el identificador se repite y el tiempo es una variable.
+
+| ID | Tiempo (meses) | Estres (1-10) | Horas de sueño |
+|----|----------------|---------------|----------------|
+| 1  | 0              | 7             | 6.5            |
+| 1  | 3              | 6             | 7.0            |
+| 1  | 6              | 5             | 7.5            |
+| 2  | 0              | 8             | 5.5            |
+| 2  | 3              | 7             | 6.0            |
+| 2  | 6              | 6             | 6.5            |
+| 3  | 0              | 5             | 7.0            |
+| 3  | 3              | 6             | 6.5            |
+| 3  | 6              | 4             | 7.5            |
+
+-   Formato ideal para modelar (`plm`, `fixest`) y graficar en R.
+:::
+::::::
+
+#### De wide a long en R: `reshape()` y `pivot_longer()` {.smaller}
+
+```{r}
+#| label: ejemplo1_datos
+#| echo: false
+
+datos_wide <- data.frame(
+  ID_Participante = 1:3,
+  Estres_0m = c(7, 8, 5), Estres_3m = c(6, 7, 6), Estres_6m = c(5, 6, 4),
+  Sueno_0m = c(6.5, 5.5, 7.0), Sueno_3m = c(7.0, 6.0, 6.5), Sueno_6m = c(7.5, 6.5, 7.5))
+```
+
+:::::: columns
+::: {.column width="50%"}
+**R base:** `reshape(direction = "long")`
+
+```{r}
+#| label: ejemplo1
+#| echo: true
+
+datos_long <- reshape(datos_wide,
+  direction = "long",
+  varying = list(c("Estres_0m", "Estres_3m", "Estres_6m"),
+                 c("Sueno_0m", "Sueno_3m", "Sueno_6m")),
+  v.names = c("Estres", "Sueno"),
+  timevar = "Tiempo", times = c(0, 3, 6),
+  idvar = "ID_Participante") |>
+  arrange(ID_Participante)
+head(datos_long, 4)
+```
+:::
+
+::: {.column width="50%"}
+**tidyverse:** `pivot_longer()`
+
+```{r}
+#| label: ejemplo_pivot_longer
+#| echo: true
+
+datos_long_2 <- datos_wide |>
+  pivot_longer(
+    cols = matches("^(Estres|Sueno)_(0m|3m|6m)$"),
+    names_to = c(".value", "Tiempo"),   # .value = variable base
+    names_pattern = "^(Estres|Sueno)_(0m|3m|6m)$") |>
+  arrange(ID_Participante)
+head(datos_long_2, 4)
+```
+:::
+::::::
+
+-   Ambos dan 9 filas (3 personas × 3 mediciones). `reshape()` deja el tiempo como número (0, 3, 6); `pivot_longer()` lo deja como texto ("0m", "3m", "6m").
+
+#### De long a wide en R: `reshape()` y `pivot_wider()` {.smaller}
+
+:::::: columns
+::: {.column width="50%"}
+**R base:** `reshape(direction = "wide")`
+
+```{r}
+#| label: ejemplo2
+#| echo: true
+
+datos_wide_n <- reshape(datos_long,
+  direction = "wide",
+  idvar = "ID_Participante",
+  timevar = "Tiempo",
+  v.names = c("Estres", "Sueno"))
+datos_wide_n
+```
+:::
+
+::: {.column width="50%"}
+**tidyverse:** `pivot_wider()`
+
+```{r}
+#| label: ejemplo2_pivot_wider
+#| echo: true
+
+datos_wide_n_1 <- datos_long |>
+  pivot_wider(
+    id_cols = ID_Participante,      # una fila por persona
+    names_from = Tiempo,            # periodos -> columnas
+    values_from = c(Estres, Sueno), # variables que se expanden
+    names_glue = "{.value}.{Tiempo}")
+datos_wide_n_1
+```
+:::
+::::::
+
+::: notes
+Insistir en que para todo lo que sigue (plm, fixest, ggplot) los datos deben estar en formato long, con una columna que identifique a la unidad y otra al periodo. Esas dos columnas son el `index` de `pdata.frame()`.
+:::
+
+## II. Heterogeneidad no observada {.seccion background-color="#303864"}
+
+El problema de la variable omitida y por qué el panel ayuda a resolverlo
+
+#### ¿Por qué datos panel? La heterogeneidad no observada {.smaller}
+
+::: definicion
+**Heterogeneidad no observada:** diferencias entre unidades que afectan a $y$ y que **no medimos** (cultura, geografía, instituciones, habilidad, motivación). Cuando es **constante en el tiempo** la llamamos **efecto no observado** y la denotamos $c_i$.
+:::
+
+-   Tener a las mismas unidades en varios periodos permite: (i) analizar relaciones de forma dinámica, (ii) **controlar la heterogeneidad no observada** constante y (iii) atacar uno de los problemas centrales de la microeconometría y la inferencia causal: el **sesgo por variable omitida**.
+-   Si no controlamos esas diferencias y están correlacionadas con $x$, confundimos el efecto de $x$ con el de lo que no observamos.
+-   **Intuición (esperanza de vida y PIB per cápita):** el coeficiente del PIB podría capturar también infraestructura sanitaria, educación o estabilidad política, que se parecen dentro de cada país o región.
+
+#### Heterogeneidad entre continentes: niveles y pendientes distintas {.smaller}
+
+```{r}
+#| label: g-heterogeneidad
+#| echo: false
+#| fig-width: 13
+#| fig-height: 5.2
+
+g_h1 <- ggplot(gapminder, aes(continent, lifeExp, colour = continent)) +
+  geom_jitter(alpha = 0.3, width = 0.25) +
+  stat_summary(fun = mean, geom = "point", size = 12, shape = 95, colour = "black") +
+  scale_colour_manual(values = pal_5, guide = "none") +
+  labs(title = "A. Niveles distintos", subtitle = "Raya negra: promedio del continente",
+       x = NULL, y = "Esperanza de vida (años)") +
+  tema_unam(15)
+
+g_h2 <- ggplot(gapminder, aes(gdpPercap, lifeExp, colour = continent)) +
+  geom_point(alpha = 0.35) +
+  geom_smooth(method = "lm", se = FALSE, linewidth = 1.4) +
+  scale_x_log10(labels = scales::label_comma()) +
+  scale_colour_manual(values = pal_5, name = NULL) +
+  labs(title = "B. Relaciones distintas", subtitle = "Recta de MCO por continente",
+       x = "PIB per cápita (escala log)", y = NULL) +
+  tema_unam(15)
+
+g_h1 + g_h2 + plot_layout(widths = c(1, 1.3))
+```
+
+-   `gapminder` (paquete `causaldata`): `r n_distinct(gapminder$country)` países, `r n_distinct(gapminder$year)` años (`r min(gapminder$year)`–`r max(gapminder$year)`, cada 5 años); esperanza de vida, población y PIB per cápita.
+-   Las diferencias de **nivel** (panel A) y de **relación** (panel B) entre grupos sugieren factores no observados que afectan a la vez al PIB y a la salud.
+
+#### Paradoja de Simpson en un panel: pendiente dentro vs. pendiente agrupada {.smaller}
+
+```{r}
+#| label: g-simpson
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5
+
+# Datos simulados (no son datos reales) con verdad conocida:
+# y_it = 3 c_i - 1 * x_it + u_it ; las unidades con c_i alto tienen también x alto
+set.seed(2025)
+sim_panel <- expand_grid(id = 1:6, t = 1:10) |>
+  mutate(c = 2 * id,                              # efecto no observado (constante en t)
+         x = 0.8 * c + rnorm(n(), 0, 1),          # x correlacionada con c
+         y = 3 * c - 1 * x + rnorm(n(), 0, 0.8),  # verdad: beta = -1
+         unidad = factor(paste("Unidad", id))) |>
+  group_by(id) |>
+  mutate(x_dm = x - mean(x), y_dm = y - mean(y)) |>   # demeaning (lo usaremos en la parte IV)
+  ungroup()
+
+b_pool_sim <- coef(lm(y ~ x, data = sim_panel))[2]
+b_fe_sim   <- coef(lm(y_dm ~ x_dm, data = sim_panel))[2]
+pal_6 <- c("#182038", col_azul, "#5B6596", "#8E95B5", "#C9A227", col_dorado)
+
+g_simpson <- ggplot(sim_panel, aes(x, y)) +
+  geom_point(aes(colour = unidad), size = 2.4, alpha = 0.85) +
+  geom_smooth(aes(colour = unidad), method = "lm", se = FALSE, linewidth = 1.1) +
+  geom_smooth(method = "lm", se = FALSE, colour = "black", linetype = "dashed", linewidth = 1.4) +
+  scale_colour_manual(values = pal_6, name = NULL) +
+  labs(title = "Misma población, dos respuestas opuestas",
+       subtitle = paste0("Negra discontinua: POLS (pendiente ", fmt(b_pool_sim, 2),
+                         "). Rectas de color: dentro de cada unidad (verdad = -1)"),
+       x = "x", y = "y") +
+  tema_unam(15) + guides(colour = guide_legend(nrow = 1))
+g_simpson
+```
+
+-   **Dentro** de cada unidad, más $x$ se asocia con **menos** $y$ (la verdad simulada es $\beta = -1$). **Entre** unidades, las que tienen $c_i$ alto tienen a la vez más $x$ y más $y$: la recta agrupada tiene pendiente **positiva** (`r fmt(b_pool_sim, 2)`).
+
+::: notes
+Datos simulados, no reales: 6 unidades × 10 periodos. El efecto no observado c_i hace dos cosas: sube el nivel de y y sube el nivel de x. POLS mezcla la comparación "entre unidades" (dominada por c_i) con la comparación "dentro de cada unidad" (la que nos interesa). Pregunta al grupo: ¿qué pendiente obtendríamos si comparáramos a cada unidad sólo consigo misma? Respuesta: cerca de -1; es exactamente lo que hará el estimador de efectos fijos en la parte IV (con estos datos, `r fmt(b_fe_sim, 2)`).
+:::
+
+#### El modelo de efectos no observados {.smaller}
+
+-   Nos interesan los efectos parciales de $\mathbf{x}$ en la función de regresión poblacional (Wooldridge, 2010, cap. 10):
+
+$$ E(y|x_{1}, x_{2}, ... x_{k}, c ) =  \textbf{x}\boldsymbol{\beta} + c $$
+
+-   $c$ es una variable aleatoria **no observada** y **constante en el tiempo**: el **efecto no observado**. Con datos panel, para cada $i$ y $t$:
+
+$$  y_{it}= \textbf{x}_{it}\boldsymbol{\beta} + c_{i}+ u_{it} ~~~t=1,2,...T \qquad\qquad v_{it } = c_{i}+ u_{it}$$
+
+:::::: columns
+::: {.column width="50%"}
+**$c_i$: efecto no observado** (heterogeneidad individual)
+
+-   Constante en el tiempo para cada unidad; no se mide.
+-   Personas: habilidad innata, motivación, entorno familiar, preferencias.
+-   Empresas: ubicación, cultura organizacional. Países: geografía, historia institucional.
+:::
+
+::: {.column width="50%"}
+**$u_{it}$: error idiosincrático**
+
+-   Cambia con el tiempo y afecta sólo a esa observación.
+-   Personas: una enfermedad puntual, un aumento temporal de productividad.
+-   Empresas: fluctuaciones de demanda, problemas temporales.
+:::
+::::::
+
+-   $v_{it} = c_i + u_{it}$ es el **error compuesto**: lo que queda fuera de $\mathbf{x}_{it}\boldsymbol\beta$ si no tratamos a $c_i$ por separado.
+
+#### Si $\text{Cov}(\mathbf{x}, c) \neq 0$: ¿qué opciones tenemos? {.smaller}
+
+Con el modelo poblacional $E(y|\mathbf{x},c ) = \beta_o+ \textbf{x}\boldsymbol{\beta} + c$, si $\mathrm{Cov}(\mathbf{x}, c) \neq 0$, MCO con un corte transversal es **sesgado e inconsistente**: $c$ queda en el error y está correlacionado con $\mathbf{x}$.
+
+:::::: columns
+::: {.column width="50%"}
+**Con un solo corte transversal**
+
+1.  **Variable proxy:** una variable que represente a $c$ y que se incluye como control.
+2.  **Variables instrumentales (VI):** instrumentos correlacionados con $\mathbf{x}$ pero no con $c$ (MC2E).
+3.  **Múltiples indicadores:** varios indicadores de $c$ usados con técnicas de VI.
+:::
+
+::: {.column width="50%"}
+**Con datos panel**
+
+-   Observar **cambios dentro de cada unidad** en el tiempo, no sólo diferencias entre unidades.
+-   **Controlar todo lo fijo en el tiempo** (cultura, ubicación, instituciones históricas), aunque no lo midamos.
+-   Separar el efecto de lo que cambia (PIB, gasto en salud) de lo que no cambia.
+:::
+::::::
+
+::: idea
+La comparación se hace **contra la propia unidad** en otro momento: lo que es igual en ambos momentos ($c_i$) no puede explicar la diferencia.
+:::
+
+#### Antes del DAG: confusor, mediador, colisionador y puerta trasera {.smaller}
+
+::: definicion
+**DAG:** nodos = variables; flechas = "causa a". **Camino:** ruta entre dos variables siguiendo flechas en cualquier dirección. **Puerta trasera:** camino que empieza con una flecha que **apunta hacia** el tratamiento (una explicación alternativa de la asociación). **Controlar** por una variable = comparar unidades con el **mismo valor** de ella.
+:::
+
+| Papel | Forma | Ejemplo en panel | Si controlo por la variable... |
+|------------------|------------------|------------------|------------------|
+| **Confusor** | $A \leftarrow C \rightarrow B$ | La habilidad $c_i$ afecta la afiliación sindical **y** el salario | **cierra** la puerta trasera → **sí** controlar |
+| **Mediador** | $A \rightarrow M \rightarrow B$ | Sindicato → antigüedad en el empleo → salario | **bloquea** parte del efecto total → **no** controlar si buscamos el efecto total |
+| **Colisionador** | $A \rightarrow C \leftarrow B$ | Permanecer en la muestra todos los años depende del salario **y** de otros factores (atrición) | **abre** un camino espurio → **no** controlar ni seleccionar la muestra por $C$ |
+
+::: fuente
+Repaso de las clases de respuesta binaria y Tobit. Huntington-Klein (2021), caps. 6 (*Causal Diagrams*), 7 (*Drawing Causal Diagrams*) y 8 (*Causal Paths and Closing Back Doors*).
+:::
+
+::: notes
+Es un repaso: los tres papeles ya se vieron con detalle en MPL y Tobit. Lo nuevo en panel es que el confusor más importante, c_i, no se observa pero es constante en el tiempo, y eso abre una forma nueva de "controlarlo". El colisionador de la tabla es propio de los paneles: si sólo nos quedamos con quienes siguen en la encuesta todos los años, y quedarse depende del salario, estamos seleccionando por un colisionador (wagepan sólo incluye hombres que trabajaron los 8 años).
+:::
+
+#### DAG: el efecto no observado $c_i$ como puerta trasera {.smaller}
+
+```{r}
+#| label: g-dag-ci
+#| echo: false
+#| fig-width: 13
+#| fig-height: 4.6
+
+dag_gap <- dagitty('dag{
+  PIB  [exposure, pos="0,0"]
+  Vida [outcome,  pos="2,0"]
+  c    [latent,   pos="1,1.2"]
+  PIB -> Vida
+  c -> PIB
+  c -> Vida
+}')
+dag_sind <- dagitty('dag{
+  union [exposure, pos="0,0"]
+  lwage [outcome,  pos="2,0"]
+  c     [latent,   pos="1,1.2"]
+  union -> lwage
+  c -> union
+  c -> lwage
+}')
+roles_ci <- c(PIB = "Tratamiento", Vida = "Resultado", c = "Constante en el tiempo",
+              union = "Tratamiento", lwage = "Resultado")
+g_dag_gap <- dibuja_dag(dag_gap, roles_ci, latentes = "c", leyenda = FALSE,
+                        etiquetas = c(PIB = "log PIB", Vida = "Esperanza\nde vida", c = "c\n(país)"),
+                        titulo = "gapminder: log PIB → esperanza de vida",
+                        subtitulo = "c = geografía, instituciones, cultura")
+g_dag_sind <- dibuja_dag(dag_sind, roles_ci, latentes = "c",
+                         etiquetas = c(union = "Sindicato", lwage = "log\nsalario", c = "c\n(persona)"),
+                         titulo = "wagepan: sindicato → salario",
+                         subtitulo = "c = habilidad, motivación")
+g_dag_gap + g_dag_sind
+```
+
+-   **Puerta trasera:** $x_{it} \leftarrow c_i \rightarrow y_{it}$. Que esté **abierta** equivale a $\text{Cov}(\mathbf{x}_{it}, c_i) \neq 0$. Como $c_i$ no se observa (flechas punteadas), no podemos incluirla como regresor.
+-   **La salida del panel:** si $c_i$ es **constante en el tiempo**, comparar a cada unidad consigo misma la elimina. Esa es la idea de los **efectos fijos** (parte IV).
+
+::: fuente
+Huntington-Klein (2021), cap. 16 (*Fixed Effects*): controlar por la unidad cierra todas las puertas traseras que pasan por variables constantes en el tiempo, observadas o no.
+:::
+
+## III. Pooled OLS (POLS) {.seccion background-color="#303864"}
+
+Apilar todas las observaciones y correr MCO: ¿cuándo funciona?
+
+#### Pooled OLS: apilar todo y correr MCO {.smaller}
+
+-   Estimación por MCO con datos longitudinales "apilados":
+
+$$ y_{t} =   \textbf{x}_{t}\boldsymbol{\beta} + u_{t}~~~t=1,2,3,..., T $$
+
+-   Al apilar los $T$ periodos de las $N$ unidades: $y$ es un vector de $NT \times 1$, $\textbf{x}$ una matriz de $NT\times K$ y $u$ un vector de $NT\times 1$. Para una observación concreta usamos $y_{it}$.
+-   **No usa el diseño de panel:** trata los datos como una gran muestra de corte transversal; no distingue la dimensión temporal de la transversal.
+-   Parece **restrictivo** porque $\boldsymbol\beta$ es igual en todos los periodos, pero eligiendo bien $\mathbf{x}_{it}$ podemos dejar que cambien algunos parámetros: una **dummy de año** captura lo que afecta a todos por igual ese año (una crisis, un cambio de ley).
+
+::: fuente
+Wooldridge (2010), sec. 7.8 (*The Linear Panel Data Model, Revisited*).
+:::
+
+#### Ejemplo: ecuación de salarios con dummies de año {.smaller}
+
+-   Datos de **1990, 1991 y 1992** para un mismo conjunto de personas; queremos el efecto del uso de computadora sobre el salario:
+
+$$\log(wage_{it}) = \beta_0 + \theta_1 d91_t + \theta_2 d92_t
+   + \delta_1 computer_{it} + \delta_2 educ_{it}
+   + \delta_3 exper_{it} + \delta_4 female_i + u_{it}$$
+
+:::::: columns
+::: {.column width="55%"}
+Donde:
+
+-   $d91_t, d92_t$: dummies para 1991 y 1992 (efectos de tiempo).
+-   $computer_{it}$: uso de computadora de la persona $i$ en el año $t$.
+-   $educ_{it}$: años de educación (puede variar en el tiempo para algunos).
+-   $exper_{it}$: experiencia laboral.
+-   $female_i$: dummy de mujer (constante en el tiempo).
+:::
+
+::: {.column width="45%"}
+-   **Constantes en el tiempo:** $female_i$, industria.
+-   **Cambiantes en el tiempo:** uso de computadora, experiencia, educación.
+-   Aunque los $\delta$ son **fijos**, $\theta_1$ y $\theta_2$ permiten un intercepto **distinto en cada año**.
+:::
+::::::
+
+#### Supuestos de POLS {.smaller}
+
+-   **POLS.1 Exogeneidad (ortogonalidad contemporánea):** $$E( \textbf{x}_{t}' u_{t}) = 0~~~t=1,2,..., T$$
+
+-   **POLS.2 No multicolinealidad perfecta:** $$rank[\sum_{t=1}^{T}E(\textbf{x}_{t}'\textbf{x}_{t})] = K$$ Ninguna variable explicativa es combinación lineal exacta de las demás.
+
+-   **POLS.3** (para usar los errores estándar habituales):
+
+    a.  Homocedasticidad: $E(u_{t}^2|\textbf{x}_{t}) = \sigma^2$
+    b.  No correlación serial: $E(u_tu_s\textbf{x}_{t}'\textbf{x}_{s}) = 0, ~~ t\neq s, ~~ t,s=1,2,...,T$
+
+-   Si POLS.1 y POLS.2 se cumplen, POLS es **consistente**. POLS.3 sólo afecta a la **inferencia**: si falla, los errores estándar habituales están mal y hay que usar una varianza robusta.
+
+::: fuente
+Wooldridge (2010), sec. 7.8.1 (*Assumptions for Pooled OLS*).
+:::
+
+#### POLS en el modelo de efectos no observados {.smaller}
+
+-   Si estimamos por POLS el modelo $y_{it}= \textbf{x}_{it}\boldsymbol{\beta} + c_{i}+ u_{it}$, el error es el **error compuesto** $v_{it } = c_{i}+ u_{it}$.
+-   POLS.1 aplicado a $v_{it}$:
+
+$$ E( \textbf{x}_{it}' v_{it}) = 0~~~t=1,2,..., T$$
+
+-   Para que se cumpla se necesitan **dos** condiciones:
+
+$$ E( \textbf{x}_{it}' u_{it}) = 0 ~~~~~\text{y}~~~ E( \textbf{x}_{it}' c_{i}) = 0~~~t=1,2,..., T$$
+
+::: ojo
+**Lectura causal:** $E(\mathbf{x}_{it}' c_i) = 0$ significa que la puerta trasera $x_{it} \leftarrow c_i \rightarrow y_{it}$ está **cerrada de antemano** (no existe). Si la habilidad influye en quién se afilia a un sindicato, POLS es **inconsistente**, por grande que sea la muestra.
+:::
+
+::: fuente
+Wooldridge (2010), sec. 10.3 (*Estimating Unobserved Effects Models by Pooled OLS*).
+:::
+
+#### El error compuesto está correlacionado en el tiempo {.smaller}
+
+-   Aunque $c_i$ no esté correlacionada con $\mathbf{x}_{it}$, aparece en **todos** los periodos de la misma unidad. Bajo los supuestos de efectos aleatorios (parte VI):
+
+$$\text{Corr}(v_{it}, v_{is}) = \frac{\sigma_{c}^2}{\sigma_{c}^2 +\sigma_{u}^2 }, \qquad t \neq s$$
+
+-   Por tanto **falla POLS.3(b)**: $E(v_{it}v_{is}\textbf{x}_{it}'\textbf{x}_{is}) \neq 0$. Los errores de una misma persona están correlacionados positivamente.
+-   Consecuencia: los **errores estándar habituales de POLS están mal** (casi siempre son demasiado pequeños). La estimación puntual puede ser consistente, pero la inferencia no.
+
+::: ojo
+**Dos problemas distintos de POLS:** (1) **sesgo** si $\text{Cov}(\mathbf{x}_{it}, c_i) \neq 0$ (puerta trasera abierta); (2) **errores estándar incorrectos** por la correlación serial de $v_{it}$, aunque no haya sesgo. El primero lo resuelve el diseño (FE); el segundo, una varianza agrupada por individuo.
+:::
+
+#### POLS en R: esperanza de vida y PIB (gapminder) {.smaller}
+
+-   `pdata.frame()` es un `data.frame` con un **índice** que describe la dimensión individual y la temporal. Después, `plm(..., model = "pooling")` estima POLS.
+
+```{r}
+#| label: pool1
+#| echo: true
+
+df_gapmind <- gapminder |> mutate(log_PIBper = log(gdpPercap))
+df_paneld  <- pdata.frame(df_gapmind, index = c("country", "year"))
+
+pooled_plm <- plm(lifeExp ~ log_PIBper, data = df_paneld, model = "pooling")
+pooled_lm  <- lm(lifeExp ~ log_PIBper, data = df_gapmind)   # mismo estimador con lm()
+
+coeftest(pooled_plm)
+all.equal(unname(coef(pooled_plm)), unname(coef(pooled_lm)))
+```
+
+-   **Interpretación (nivel–log):** un aumento de 1% en el PIB per cápita se **asocia** con `r fmt(coef(pooled_plm)[2] / 100, 4)` años más de esperanza de vida (unos `r fmt(coef(pooled_plm)[2] / 100 * 365, 1)` días). Es una asociación: mezcla comparaciones entre países (con distinto $c_i$) y dentro de cada país.
+
+#### POLS en R: salarios y sindicatos (wagepan) {.smaller}
+
+$$lwage_{it} = \beta_0 + \beta_1 union_{it} + \beta_2 educ_{it} + \beta_3 exper_{it} + \beta_4 exper_{it}^2 + u_{it} $$
+
+-   $lwage$: log del salario por hora; $union$: 1 si pertenece a un sindicato; $educ$: años de educación; $exper$: años de experiencia. **Coeficiente objetivo:** $\beta_1$.
+
+```{r}
+#| label: pool5
+#| echo: true
+
+pdata_wage <- pdata.frame(wagepan, index = c("nr", "year"))
+
+pooled_plm_wage <- plm(lwage ~ union + educ + exper + I(exper^2),
+                       data = pdata_wage, model = "pooling")
+coeftest(pooled_plm_wage)
+```
+
+::: notes
+`lm(lwage ~ union + educ + exper + I(exper^2), data = wagepan)` da exactamente los mismos coeficientes: POLS es MCO sobre los datos apilados. La diferencia con plm aparece cuando pedimos errores estándar agrupados o cambiamos el `model`.
+:::
+
+#### Interpretación de POLS: log–nivel y la prima sindical {.smaller}
+
+```{r}
+#| label: pool_interp
+#| echo: false
+
+b_pw  <- coef(pooled_plm_wage)
+exp_m <- mean(wagepan$exper)
+```
+
+:::::: columns
+::: {.column width="45%"}
+**Recordatorio**
+
+-   **Nivel–log:** $Y = \beta_0 + \beta_1\ln(X) + u$. Un aumento de 1% en $X$ se asocia con un cambio de $\beta_1/100$ unidades en $Y$.
+-   **Log–nivel:** $\ln(Y) = \beta_0 + \beta_1X + u$. Una unidad más de $X$ se asocia con un cambio de $\beta_1$ en $\ln(Y)$, es decir, de $(e^{\beta_1} - 1) \times 100\%$ en $Y$ ($\approx 100\beta_1\%$ si $\beta_1$ es pequeño).
+:::
+
+::: {.column width="55%"}
+| Variable | Coef. | Lectura (asociación) |
+|------------------|------------------|-------------------------------|
+| union | `r fmt(b_pw["union"], 4)` | Afiliados ganan $\approx$ `r pp(exp(b_pw["union"]) - 1)`% más ($e^{\hat\beta_1}-1$) |
+| educ | `r fmt(b_pw["educ"], 4)` | Un año más de educación: $\approx$ `r pp(exp(b_pw["educ"]) - 1)`% más salario |
+| exper y exper² | `r fmt(b_pw["exper"], 4)`; `r fmt(b_pw["I(exper^2)"], 5)` | Efecto marginal $\hat\beta_3 + 2\hat\beta_4\,exper$: `r pp(b_pw["exper"] + 2 * b_pw["I(exper^2)"] * exp_m)`% en la experiencia media (`r fmt(exp_m, 1)` años), decreciente |
+| (Intercepto) | `r fmt(b_pw["(Intercept)"], 4)` | log salario con todo en cero (sin interpretación útil) |
+:::
+::::::
+
+::: ojo
+**Ojo:** "estar afiliado se asocia con `r pp(exp(b_pw["union"]) - 1)`% más salario" **no** es "afiliarse aumenta el salario `r pp(exp(b_pw["union"]) - 1)`%". Si quienes se afilian tienen más habilidad ($c_i$), POLS atribuye al sindicato parte del efecto de la habilidad. Con $exper^2$, el coeficiente de $exper$ por sí solo **no** es el efecto marginal.
+:::
+
+#### Errores estándar en panel: ¿por qué agrupar por individuo? {.smaller}
+
+::: definicion
+**Errores estándar agrupados (clusterizados) por individuo:** permiten que los errores de una **misma** unidad estén correlacionados de cualquier forma entre periodos (y que tengan varianzas distintas), suponiendo independencia sólo **entre** unidades.
+:::
+
+-   **Por qué:** en panel, las $T$ observaciones de una persona **no** son $T$ datos independientes: comparten $c_i$ y, a menudo, choques persistentes en $u_{it}$. Los EE habituales tratan las $NT$ observaciones como independientes y **sobrestiman la información** disponible.
+-   **Varianza robusta agrupada** (Wooldridge, 2010, sec. 7.8.4), con $\hat{\mathbf{v}}_i$ los residuos de la unidad $i$:
+
+$$\widehat{\text{Avar}}(\hat{\boldsymbol\beta}) = \Big(\sum_{i=1}^N \mathbf{X}_i'\mathbf{X}_i\Big)^{-1}\Big(\sum_{i=1}^N \mathbf{X}_i'\hat{\mathbf{v}}_i\hat{\mathbf{v}}_i'\mathbf{X}_i\Big)\Big(\sum_{i=1}^N \mathbf{X}_i'\mathbf{X}_i\Big)^{-1}$$
+
+-   **Cuándo:** casi siempre en panel (POLS, FE, TWFE, RE). Se agrupa al nivel de la **unidad** y, si el tratamiento se asigna a un nivel más alto (estado, escuela), a **ese** nivel. Requiere **muchos** grupos: con pocos, los EE agrupados también se subestiman.
+
+::: fuente
+Wooldridge (2010), secs. 7.8.4, 10.4.2 y 10.5.4; Bertrand, Duflo y Mullainathan (2004); Cameron y Miller (2015).
+:::
+
+#### Comparación numérica: EE clásicos, robustos y agrupados (wagepan) {.smaller}
+
+```{r}
+#| label: ee_cluster
+#| echo: true
+
+ee_union <- function(m) c(
+  `Clásico`               = sqrt(vcov(m)["union", "union"]),
+  `Robusto (HC1)`         = sqrt(vcovHC(m, method = "white1", type = "HC1")["union", "union"]),
+  `Agrupado por persona`  = sqrt(vcovHC(m, method = "arellano", type = "HC1", cluster = "group")["union", "union"]))
+ee_pols <- ee_union(pooled_plm_wage)
+```
+
+```{r}
+#| label: ee_cluster_tabla
+#| echo: false
+
+tibble(`Tipo de error estándar` = names(ee_pols),
+       `EE de union` = fmt(ee_pols, 4),
+       `t` = fmt(b_pw["union"] / ee_pols, 2),
+       `Razón vs. clásico` = fmt(ee_pols / ee_pols[1], 2)) |>
+  kable(align = "lrrr")
+```
+
+-   Mismo $\hat\beta_1 =$ `r fmt(b_pw["union"], 4)` en las tres filas: **sólo cambia la incertidumbre**. El EE agrupado es `r fmt(ee_pols[3] / ee_pols[1], 2)` veces el clásico: ignorar la correlación dentro de cada persona hace que la prima parezca mucho más precisa de lo que es.
+-   El EE robusto a heterocedasticidad (HC1) **no** corrige el problema: trata igual las `r nrow(wagepan)` observaciones como independientes. Lo que importa en panel es la correlación **dentro** de la unidad.
+
+::: notes
+`vcovHC()` aplicado a un objeto plm: `method = "white1"` sólo corrige heterocedasticidad; `method = "arellano"` es la varianza agrupada por unidad (cluster = "group"). En fixest el equivalente es `feols(..., cluster = ~nr)`. Mensaje para la clase: con 545 personas y 8 años, no tenemos 4,360 datos independientes. En el ejercicio final haremos la misma comparación para FE, TWFE y RE.
+:::
+
+## IV. Efectos fijos (FE) {.seccion background-color="#303864"}
+
+Comparar a cada unidad consigo misma: la transformación *within*
+
+#### Efectos fijos: variación *within* y *between* {.smaller}
+
+-   POLS no controla el efecto no observado $c_i$. **Efectos fijos (FE)** usa sólo la variación **dentro** de cada unidad a lo largo del tiempo y descarta la variación **entre** unidades.
+
+::: definicion
+**Variación *within* (intra):** cuánto se aleja cada observación del **promedio de su propia unidad**, $x_{it} - \bar{x}_i$ (cómo cambia el salario de **una** persona a lo largo de los años).
+
+**Variación *between* (entre):** diferencias entre los **promedios** de las unidades, $\bar{x}_i - \bar{x}$ (comparar el salario promedio de dos personas distintas).
+:::
+
+-   Controla por cada unidad (persona, empresa, país, escuela, hospital): cada una tiene su propio intercepto.
+-   Como $c_i$ no cambia en el tiempo, $c_i - \bar{c}_i = 0$: **no tiene variación within**. Al quedarnos sólo con la variación within, $c_i$ desaparece.
+
+::: fuente
+Huntington-Klein (2021), cap. 16; Wooldridge (2010), sec. 10.5.
+:::
+
+#### Variación within y between: un ejemplo numérico {.smaller}
+
+:::::: columns
+::: {.column width="55%"}
+| Nombre | Año  | Días de ejercicio | Media individual | Within |
+|--------|------|-------------------|------------------|--------|
+| Diego  | 2019 | 160 | [130]{.fragment style="color:blue;font-weight:bold;"} | [+30]{.fragment style="color:green;font-weight:bold;"} |
+| Diego  | 2020 | 100 | [130]{.fragment style="color:blue;font-weight:bold;"} | [-30]{.fragment style="color:red;font-weight:bold;"} |
+| Raúl   | 2019 | 150 | [145]{.fragment style="color:blue;font-weight:bold;"} | [+5]{.fragment style="color:green;font-weight:bold;"} |
+| Raúl   | 2020 | 140 | [145]{.fragment style="color:blue;font-weight:bold;"} | [-5]{.fragment style="color:red;font-weight:bold;"} |
+:::
+
+::: {.column width="45%"}
+**Within:** cuánto difiere cada año del promedio **personal**.
+
+-   Diego en 2019: +30 días respecto de su promedio (130); en 2020, −30.
+-   Raúl varía mucho menos: ±5 días.
+
+**Between:** diferencia entre promedios.
+
+-   Raúl (145) hace en promedio 15 días más que Diego (130).
+-   FE **ignora** esos 15 días: sólo usa los ±30 y ±5.
+:::
+::::::
+
+#### Within vs. between en gapminder {.smaller}
+
+```{r}
+#| label: g-within-between
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4.9
+
+df_gapmind <- df_gapmind |>
+  group_by(country) |>
+  mutate(life_exp_aver     = mean(lifeExp),                 # media de la esperanza de vida del país
+         lifeExp_within    = lifeExp - mean(lifeExp),       # esperanza de vida within
+         log_PIBper_mean   = mean(log_PIBper),              # media del log PIB per cápita del país
+         log_PIBper_within = log_PIBper - mean(log_PIBper)) |>
+  ungroup() |>
+  arrange(country)
+
+medias_pais <- df_gapmind |> distinct(country, life_exp_aver, log_PIBper_mean)
+b_between <- coef(lm(life_exp_aver ~ log_PIBper_mean, data = medias_pais))[2]
+b_within  <- coef(lm(lifeExp_within ~ log_PIBper_within, data = df_gapmind))[2]
+
+# Descomposición de la suma de cuadrados del log PIB: total = between + within
+sc_tot <- sum((df_gapmind$log_PIBper - mean(df_gapmind$log_PIBper))^2)
+sc_btw <- sum((df_gapmind$log_PIBper_mean - mean(df_gapmind$log_PIBper))^2)
+sh_btw <- sc_btw / sc_tot
+
+g_btw <- ggplot(medias_pais, aes(log_PIBper_mean, life_exp_aver)) +
+  geom_point(colour = col_azul, alpha = 0.7, size = 2.2) +
+  geom_smooth(method = "lm", se = FALSE, colour = col_dorado, linewidth = 1.6) +
+  labs(title = "A. Between: un punto por país (medias)",
+       subtitle = paste0("Pendiente = ", fmt(b_between, 2)),
+       x = "Media del log PIB per cápita", y = "Media de esperanza de vida") +
+  tema_unam(15)
+g_wth <- ggplot(df_gapmind, aes(log_PIBper_within, lifeExp_within)) +
+  geom_point(colour = col_gris, alpha = 0.4, size = 1.6) +
+  geom_smooth(method = "lm", se = FALSE, colour = col_dorado, linewidth = 1.6) +
+  labs(title = "B. Within: desviaciones respecto del país",
+       subtitle = paste0("Pendiente = ", fmt(b_within, 2), " (estimador FE)"),
+       x = "log PIB - media del país", y = "Esperanza de vida - media del país") +
+  tema_unam(15)
+g_btw + g_wth
+```
+
+-   El `r pp(sh_btw, 0)`% de la variación total del log PIB per cápita es **between** (diferencias entre países) y sólo el `r pp(1 - sh_btw, 0)`% es **within**. FE descarta la mayor parte de la variación: gana en credibilidad (elimina $c_i$) a cambio de precisión.
+
+::: notes
+El panel A es el "estimador between" (una regresión con las 142 medias de país); el panel B es exactamente el estimador de efectos fijos. POLS es una mezcla de ambos. Las dos pendientes no son iguales: si lo fueran, no habría evidencia de que c_i esté correlacionado con el PIB. Esa comparación es la intuición de la prueba de Hausman (parte VI).
+:::
+
+#### La transformación within (*demeaning*) {.smaller}
+
+-   Con al menos dos periodos, promediamos en el tiempo el modelo $y_{it}= \textbf{x}_{it}\boldsymbol{\beta} + c_{i}+ u_{it}$:
+
+$$\bar{y}_{i} = {\bar{x}_{i}}\beta + c_i + \bar{u}_{i}$$
+
+-   Restando la ecuación de medias a la original:
+
+$$  y_{it} -  \bar{y}_{i} =  (\textbf{x}_{it}-\mathbf{\bar{x}_{i}}) \boldsymbol{\beta} + c_{i} - c_{i}+ u_{it} - \bar{u}_{i} \quad\Longrightarrow\quad  \ddot{y}_{it} = \mathbf{\ddot{x}_{it}}\boldsymbol{\beta}   + \ddot{u}_{it}  ~~~t=1,2,...T $$
+
+-   Donde $\ddot{y}_{it} \equiv  y_{it} -  \bar{y}_{i}$, $\mathbf{\ddot{x}_{it}} \equiv \textbf{x}_{it} -  \mathbf{\bar{x}_{i}}$ y $\ddot{u}_{it} \equiv  u_{it} -  \bar{u}_{i}$.
+
+::: idea
+**La transformación within elimina todo lo que es constante en el tiempo para cada unidad**, observado o no. Se le llama también *demeaning* o "absorber el efecto fijo" (*absorbing fixed effects*). FE es MCO sobre los datos transformados.
+:::
+
+#### ¿Qué hace el demeaning? Verlo en una gráfica {.smaller}
+
+```{r}
+#| label: g-demeaning
+#| echo: false
+#| fig-width: 13
+#| fig-height: 5
+
+lims_dm <- range(c(sim_panel$x, sim_panel$x_dm))
+g_dm_a <- g_simpson +
+  labs(title = "A. Datos originales",
+       subtitle = paste0("POLS: pendiente ", fmt(b_pool_sim, 2))) +
+  theme(legend.position = "none")
+g_dm_b <- ggplot(sim_panel, aes(x_dm, y_dm)) +
+  geom_hline(yintercept = 0, colour = "grey70") + geom_vline(xintercept = 0, colour = "grey70") +
+  geom_point(aes(colour = unidad), size = 2.4, alpha = 0.85) +
+  geom_smooth(method = "lm", se = FALSE, colour = "black", linewidth = 1.4) +
+  scale_colour_manual(values = pal_6, guide = "none") +
+  labs(title = "B. Después de restar la media de cada unidad",
+       subtitle = paste0("FE: pendiente ", fmt(b_fe_sim, 2), " (verdad = -1)"),
+       x = "x - media de la unidad", y = "y - media de la unidad") +
+  tema_unam(15)
+g_dm_a + g_dm_b
+```
+
+-   El demeaning **mueve cada nube al origen**: borra las diferencias de nivel entre unidades (las que causa $c_i$) y deja sólo los movimientos de cada unidad alrededor de su propio promedio. Con esos movimientos se recupera la verdad.
+
+#### Lo que FE cierra: la puerta trasera por $c_i$ {.smaller}
+
+```{r}
+#| label: g-dag-fe
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4.4
+
+g_dag_pols <- dibuja_dag(dag_sind, roles_ci, latentes = "c", leyenda = FALSE,
+                         etiquetas = c(union = "Sindicato", lwage = "log\nsalario", c = "c\n(persona)"),
+                         titulo = "POLS: la puerta trasera sigue abierta",
+                         subtitulo = "sindicato ← c → salario")
+g_dag_fe <- dibuja_dag(dag_sind, roles_ci, latentes = "c", controlados = "c",
+                       etiquetas = c(union = "Sindicato", lwage = "log\nsalario", c = "c\n(persona)"),
+                       titulo = "FE: c queda controlada",
+                       subtitulo = "Sólo queda el camino sindicato → salario")
+g_dag_pols + g_dag_fe
+```
+
+-   Restar la media de cada persona equivale a **controlar por la persona**: se cierran **todas** las puertas traseras que pasan por variables constantes en el tiempo (habilidad innata, entorno familiar, raza, educación terminada), aunque no estén en la base.
+-   Precio: también se eliminan las **variables explicativas** constantes en el tiempo; FE no puede estimar su efecto.
+
+::: fuente
+Huntington-Klein (2021), cap. 16: los efectos fijos son una forma eficaz de controlar una larga lista de variables no observadas constantes en el tiempo para estudiar el efecto de una o pocas variables que sí cambian.
+:::
+
+#### Lo que FE **no** cierra {.smaller}
+
+:::::: columns
+::: {.column width="52%"}
+```{r}
+#| label: g-dag-fe-no
+#| echo: false
+#| fig-width: 7.5
+#| fig-height: 5.6
+
+dag_fe_no <- dagitty('dag{
+  union  [exposure, pos="0,0"]
+  lwage  [outcome,  pos="3,0"]
+  c      [latent,   pos="1.5,1.6"]
+  W      [pos="1.5,-1.4"]
+  ylag   [pos="-0.6,-1.6"]
+  union -> lwage
+  c -> union
+  c -> lwage
+  W -> union
+  W -> lwage
+  ylag -> union
+}')
+dibuja_dag(dag_fe_no,
+           roles = c(union = "Tratamiento", lwage = "Resultado", c = "Constante en el tiempo",
+                     W = "Varía en el tiempo", ylag = "Resultado pasado"),
+           etiquetas = c(union = "Sindicato\n(t)", lwage = "log salario\n(t)", c = "c\n(persona)",
+                         W = "W (t)", ylag = "salario\n(t-1)"),
+           latentes = "c", controlados = "c",
+           titulo = "Después de FE quedan abiertos...") +
+  guides(fill = guide_legend(nrow = 2, override.aes = list(shape = 21, size = 7)))
+```
+:::
+
+::: {.column width="48%"}
+1.  **Confusores que varían en el tiempo** ($W_{it}$): sindicato $\leftarrow W_{it} \rightarrow$ salario. Ej.: casarse, cambiar de industria, un despido en la empresa. FE no los toca: hay que **medirlos y controlarlos** (o usar otro diseño).
+2.  **Causalidad inversa / retroalimentación:** un choque salarial negativo hoy lleva a afiliarse mañana (salario$_{t-1} \to$ sindicato$_t$). Como $\bar{x}_i$ usa **todos** los periodos, el demeaning mete el futuro en la ecuación de hoy y **viola la exogeneidad estricta**.
+3.  **Choques comunes de cada año** (ciclo económico): los cierra TWFE (parte V).
+:::
+::::::
+
+::: ojo
+FE convierte "cualquier diferencia entre personas" en "cambios dentro de la persona". Pregunta clave: **¿qué más cambió al mismo tiempo que $x_{it}$?**
+:::
+
+#### Exogeneidad estricta: el supuesto clave de FE (FE.1) {.smaller}
+
+::: definicion
+**Exogeneidad estricta:** el error idiosincrático de **cualquier** periodo no está relacionado con las explicativas de **ningún** periodo (pasado, presente o futuro): $E(u_{it} \mid \mathbf{x}_{i1}, \dots, \mathbf{x}_{iT}, c_i) = 0$. Excluye la retroalimentación de $y$ hacia $x$ futuras.
+:::
+
+-   **FE.1** (Wooldridge, 2010, sec. 10.5): $E(u_{it} \mid \mathbf{x}_{i}, c_i) = 0$, con $\mathbf{x}_{i}= ( \mathbf{x}_{i1},\dots, \mathbf{x}_{iT})$. Como cada $\mathbf{\ddot{x}_{it}}$ es función de $\mathbf{x}_{i}$, implica:
+
+$$E( \ddot{u}_{it}|  \mathbf{{x}_{i}} ) = E( {u}_{it}|  \mathbf{{x}_{i}} ) -E( \bar{u}_{i}|  \mathbf{{x}_{i}} ) = 0 \quad\Longrightarrow\quad E( \ddot{u}_{it}|  \mathbf{\ddot{x}_{i1}},..., \mathbf{\ddot{x}_{iT}} ) = 0$$
+
+-   **Lo que FE sí permite:** que $c_i$ esté correlacionado de forma **arbitraria** con $\mathbf{x}_{it}$, es decir, $E(c_i \mid \mathbf{x}_i)$ puede ser cualquier función de $\mathbf{x}_i$. Ése es el supuesto que POLS y RE **no** permiten.
+-   Consecuencia: no se puede separar el efecto de $c_i$ del de las variables observadas **constantes** en el tiempo (sexo, grupo étnico; industria de la empresa; distancia de una ciudad a un río). No se incluyen como regresores.
+
+#### Supuesto condicional vs. no condicional {.smaller}
+
+| | **Condicional:** $E(c_i \mid \mathbf{x}_i) = E(c_i)$ | **No condicional:** $E(\mathbf{x}_{it}' c_i) = 0$ |
+|------------------|------------------------------|------------------------------|
+| **Lectura** | El promedio de $c_i$ es el mismo para **cualquier** valor de $\mathbf{x}_i$ (media condicional constante) | El producto $\mathbf{x}_{it}'c_i$ tiene media cero: no hay correlación **lineal** en promedio |
+| **Interpretación** | Independencia en media: conocer $\mathbf{x}_i$ no dice nada sobre $c_i$ | Puede haber relaciones no lineales o compensaciones entre grupos, siempre que la correlación promedio sea cero |
+| **Dónde se usa** | Efectos aleatorios, RE.1(b) | POLS en el modelo de efectos no observados |
+| **Fuerza** | Más fuerte: implica el no condicional | Más débil: no implica el condicional |
+
+::: idea
+**FE no necesita ninguno de los dos:** permite que $c_i$ y $\mathbf{x}_{it}$ estén correlacionados. Por eso es la opción "segura" cuando sospechamos de la puerta trasera por $c_i$.
+:::
+
+::: fuente
+Wooldridge (2010), secs. 10.2–10.4.
+:::
+
+#### FE.2 (rango) y FE.3 (eficiencia) {.smaller}
+
+**FE.2 No multicolinealidad en los datos transformados:**
+
+$$ rank\Big[\sum_{t=1}^{T}E( \mathbf{\ddot{x}_{it}}' \mathbf{\ddot{x}_{it}})\Big] = K $$
+
+-   Si $\mathbf{x}_{it}$ contiene una variable que no cambia en el tiempo, su $\ddot{x}_{it} = 0$ en todos los periodos: una **columna de ceros** viola FE.2 (no hay información dentro de la unidad para estimar su coeficiente).
+
+**FE.3 Errores idiosincráticos "esféricos":**
+
+$$\mathbf{E}(\mathbf{u}_i \mathbf{u}_i' \mid \mathbf{x}_i, c_i) = \sigma_u^2 \mathbf{I}_T$$
+
+-   **Varianza constante** de $u_{it}$ en todos los periodos y **sin correlación serial**. Bajo FE.1–FE.3, FE es eficiente y sus EE habituales son válidos; si FE.3 falla, se usan EE **agrupados por unidad**.
+-   FE.3 equivale a RE.3(a): si FE.1 se cumple, la esperanza condicional coincide con la incondicional, $\mathbf{E}(\mathbf{u}_i \mathbf{u}_i' \mid \mathbf{x}_i, c_i) =\mathbf{E}(\mathbf{u}_i \mathbf{u}_i' ) = \sigma_u^2 \mathbf{I}_T$.
+
+#### El estimador within y los interceptos por unidad {.smaller}
+
+-   **Estimador within** (MCO sobre los datos transformados):
+
+$$ \hat\beta_{FE} = \Big( \sum_{i=1}^{N}\sum_{t=1}^{T} \mathbf{\ddot{x}_{it}}' \mathbf{\ddot{x}_{it}}\Big)^{-1} \Big(\sum_{i=1}^{N}\sum_{t=1}^{T} \mathbf{\ddot{x}_{it}}' \ddot{y}_{it}\Big) $$
+
+-   Bajo FE.1 y FE.2 (versión de muestra finita), $\hat{\boldsymbol\beta}_{FE}$ es **insesgado**.
+-   Equivale a dejar que **cada unidad tenga su propio intercepto** $\beta_i$ (que absorbe a $c_i$):
+
+:::::: columns
+::: {.column width="40%"}
+$$ \text{Vida}_{it} =\beta_i + \beta_1 \log(PIB)_{it} + u_{it}$$
+
+-   Un $\beta_{México}$, un $\beta_{Argentina}$, un $\beta_{Turquía}$...
+-   La **pendiente** $\beta_1$ es común: se estima con los movimientos de cada país alrededor de su propio nivel.
+:::
+
+::: {.column width="60%"}
+```{r}
+#| label: plotFE
+#| echo: false
+#| fig-width: 7
+#| fig-height: 4
+
+df_mex_turk <- df_gapmind |> filter(country %in% c("Mexico", "Turkey", "Argentina"))
+ggplot(df_mex_turk, aes(gdpPercap, lifeExp, colour = country)) +
+  geom_point(alpha = 0.8, size = 2.4) +
+  geom_smooth(method = "lm", se = FALSE, linewidth = 1.3) +
+  scale_x_log10(labels = scales::label_comma()) +
+  scale_colour_manual(values = c(col_azul, col_dorado, col_gris), name = NULL) +
+  labs(title = "PIB per cápita y esperanza de vida por país",
+       x = "PIB per cápita (escala log)", y = "Esperanza de vida") +
+  tema_unam(14)
+```
+:::
+::::::
+
+#### Variables dummy por unidad (LSDV) {.smaller}
+
+-   Otra forma de implementar FE: una **dummy por cada país** (*least squares dummy variables*, LSDV):
+
+$${y_{it} = \alpha + \beta x_{it} + \gamma_1 D_{USA} + \gamma_2 D_{Mexico} + \dots + u_{it}}$$
+
+-   Las dummies capturan **todo** lo constante del país. Requiere una **categoría base** para evitar colinealidad perfecta con el intercepto.
+-   **Desventaja:** con muchas unidades el número de dummies crece mucho; el modelo se vuelve pesado (con $N$ grande y $T$ fijo, además, los interceptos estimados son imprecisos, aunque $\hat\beta$ no se ve afectado).
+-   **Transformación within:** más eficiente computacionalmente con muchas unidades y se centra en la variación within, que es la que identifica a $\beta$. **Ambas dan exactamente el mismo $\hat\beta$** (Wooldridge, 2010, sec. 10.5.3).
+
+#### FE en R: cuatro caminos, el mismo $\hat\beta$ {.smaller}
+
+```{r}
+#| label: FE_caminos
+#| echo: true
+
+# 1) Demeaning a mano + lm() (las variables within ya están en df_gapmind)
+m_FE1 <- lm(lifeExp_within ~ log_PIBper_within, data = df_gapmind)
+# 2) plm(): transformación within
+df_pdata <- pdata.frame(df_gapmind, index = c("country", "year"))
+m_FE2 <- plm(lifeExp ~ log_PIBper, data = df_pdata, model = "within", effect = "individual")
+# 3) LSDV: una dummy por país
+m_FE3 <- lm(lifeExp ~ factor(country) + log_PIBper, data = df_gapmind)
+# 4) fixest::feols(): el efecto fijo va después de "|"
+m_FE4 <- feols(lifeExp ~ log_PIBper | country, data = df_gapmind)
+```
+
+```{r}
+#| label: FE_caminos_tabla
+#| echo: false
+
+caminos <- tibble(
+  `Método` = c("Demeaning + lm()", "plm(model = \"within\")", "LSDV: lm() + factor(country)", "feols(... | country)"),
+  b  = c(coef(m_FE1)[2], coef(m_FE2)[1], coef(m_FE3)["log_PIBper"], coef(m_FE4)[1]),
+  ee = c(sqrt(diag(vcov(m_FE1)))[2], sqrt(diag(vcov(m_FE2)))[1],
+         sqrt(diag(vcov(m_FE3)))["log_PIBper"], sqrt(diag(vcov(m_FE4, vcov = "iid")))[1]))
+caminos |> transmute(`Método`, `Coeficiente` = fmt(b, 4), `EE clásico` = fmt(ee, 4)) |> kable(align = "lrr")
+```
+
+-   El coeficiente es idéntico en los cuatro. El EE del demeaning a mano es **menor** (`r fmt(caminos$ee[1], 4)` vs `r fmt(caminos$ee[2], 4)`): `lm()` no sabe que se estimaron `r n_distinct(df_gapmind$country)` medias y usa grados de libertad de más. **No reporte los EE del demeaning manual.**
+
+::: notes
+`feols()` reporta por omisión EE agrupados por el primer efecto fijo; para comparar con los demás pedimos `vcov = "iid"`. Lo importante: tres de los cuatro métodos dan el mismo EE porque descuentan los N grados de libertad de los efectos fijos; el demeaning a mano no lo hace.
+:::
+
+#### Interpretación de FE (gapminder) {.smaller}
+
+```{r}
+#| label: FE_interp
+#| echo: false
+
+ef_pais <- fixef(m_FE2)
+b_fe_gap <- coef(m_FE2)[1]
+```
+
+-   Coeficiente del log PIB per cápita: **FE = `r fmt(b_fe_gap, 3)`** vs. **POLS = `r fmt(coef(pooled_plm)[2], 3)`**.
+-   **Lectura:** dentro de un **mismo país**, un aumento de 1% en el PIB per cápita se asocia con `r fmt(b_fe_gap / 100, 4)` años más de esperanza de vida (unos `r fmt(b_fe_gap / 100 * 365, 1)` días).
+-   **Interceptos por país** (`fixef()`): México `r fmt(ef_pais["Mexico"], 2)` y Brasil `r fmt(ef_pais["Brazil"], 2)` (negativos porque corresponden a log PIB = 0, fuera del rango de los datos). Si ambos países tuvieran el **mismo** PIB per cápita, la esperanza de vida de México sería `r fmt(ef_pais["Mexico"] - ef_pais["Brazil"], 2)` años mayor: eso es lo que resume $c_i$ (todo lo constante de cada país).
+
+::: ojo
+**Ojo:** FE elimina $c_i$, pero la variación within de gapminder incluye la **tendencia mundial**: entre 1952 y 2007 casi todos los países se hicieron más ricos **y** más longevos por razones comunes (vacunas, antibióticos). FE atribuye esa tendencia común al PIB. Lo corregiremos con TWFE.
+:::
+
+#### $R^2$ within {.smaller}
+
+-   Mide qué parte de la variación **dentro** de cada unidad a lo largo del tiempo explica el modelo (se quita la variación entre unidades):
+
+$$
+R^2_{\text{within}} = 1 - \frac{\sum_{it} (\ddot{y}_{it} - \hat{\ddot{y}}_{it})^2}{\sum_{it} (y_{it} - \bar{y}_i)^2}
+$$
+
+-   **Pregunta que responde:** ¿cuánto de los cambios de $y$ dentro de cada unidad se explica por los cambios en $\mathbf{x}$?
+
+```{r}
+#| label: R_squared
+#| echo: true
+
+r2_within <- 1 - sum(residuals(m_FE2)^2) / sum(df_gapmind$lifeExp_within^2)
+c(a_mano = r2_within, plm = unname(r.squared(m_FE2)))
+```
+
+-   Los cambios del PIB explican el `r pp(r2_within)`% de los cambios de la esperanza de vida dentro de cada país. No es comparable con el $R^2$ de POLS, que también "explica" las diferencias entre países.
+
+#### Prueba F: ¿POLS o efectos fijos? {.smaller}
+
+-   Evalúa si las unidades tienen **niveles distintos** constantes en el tiempo, es decir, si los interceptos individuales son todos iguales.
+-   $H_0$: $c_1 = c_2 = \dots = c_N$ → no hay efectos individuales (**POLS** adecuado). $H_1$: al menos un intercepto es distinto (**FE**).
+
+```{r}
+#| label: FEpruebas
+#| echo: true
+
+f_test <- pFtest(m_FE2, pooled_plm)   # sintaxis: pFtest(modelo FE, modelo pooled)
+f_test
+```
+
+-   $F =$ `r fmt(f_test$statistic, 2)`, p-valor `r pval(f_test$p.value)`: se rechaza $H_0$; los países difieren en su nivel de esperanza de vida aun con el mismo PIB.
+
+::: ojo
+**Ojo:** la prueba F dice que **existe** heterogeneidad $c_i$; **no** dice si está correlacionada con $\mathbf{x}$ (eso es lo que importa para el sesgo de POLS y lo que evalúa Hausman, parte VI).
+:::
+
+#### FE en salarios: la prima sindical dentro de cada persona {.smaller}
+
+```{r}
+#| label: FE5
+#| echo: true
+
+FE_plm_wage <- plm(lwage ~ union + educ + exper + I(exper^2),
+                   data = pdata_wage, model = "within", effect = "individual")
+coeftest(FE_plm_wage)
+f_test_wage <- pFtest(FE_plm_wage, pooled_plm_wage)
+```
+
+```{r}
+#| label: FE5_aux
+#| echo: false
+
+b_fe_w <- coef(FE_plm_wage)["union"]
+n_cambia <- wagepan |> group_by(nr) |> summarise(cambia = n_distinct(union) > 1) |> pull(cambia) |> sum()
+```
+
+-   `educ` **desaparece**: en `wagepan` la educación no cambia en el tiempo para nadie (columna de ceros tras el demeaning, FE.2).
+-   Prima sindical **within**: `r fmt(b_fe_w, 4)` ($\approx$ `r pp(exp(b_fe_w) - 1)`%), menos de la mitad que en POLS (`r fmt(b_pw["union"], 4)`). Prueba F: $F =$ `r fmt(f_test_wage$statistic, 2)`, p `r pval(f_test_wage$p.value)`.
+-   **¿Quién identifica la prima?** Sólo los `r n_cambia` de `r n_distinct(wagepan$nr)` hombres que **cambian** de estatus sindical en el periodo. Para los demás, $union_{it} - \overline{union}_i = 0$ en todos los años.
+
+::: notes
+Este es el momento para leer el DAG: si c_i (habilidad) no importara, POLS y FE darían algo parecido. La caída de 0.17 a 0.08 sugiere que quienes se afilian tienen, en promedio, características fijas asociadas a salarios altos (Wooldridge, 2009, Ej. 14.4 y pregunta 14.3). Subrayar el punto de los "switchers": la prima FE es la de quienes entran o salen del sindicato, no necesariamente la de todos.
+:::
+
+## V. Efectos fijos de dos vías (TWFE) {.seccion background-color="#303864"}
+
+Efectos de unidad **y** de periodo, y el puente a diferencias en diferencias
+
+#### Efectos fijos de dos vías: unidad y periodo {.smaller}
+
+-   Además de un intercepto por unidad $\beta_i$, agregamos un intercepto por **periodo** $\beta_t$:
+
+$$y_{it} =\beta_i + \beta_t  + x_{it}\gamma + u_{it} $$
+
+::: definicion
+**Efecto fijo de periodo** $\beta_t$ (o $\lambda_t$): todo lo que en el periodo $t$ afecta **por igual a todas las unidades** (un choque común): el ciclo económico, una pandemia, un avance médico mundial, un cambio de ley federal.
+:::
+
+1.  Con los efectos por **unidad** eliminamos las diferencias entre unidades y nos quedamos con la variación de cada unidad en el tiempo.
+2.  Con los efectos por **periodo** eliminamos lo que se mueve igual para todos en cada periodo: cada unidad se compara con **el promedio de ese mismo periodo**.
+
+-   **TWFE** (*two-way fixed effects*) identifica $\gamma$ con lo que le pasa a una unidad **por encima o por debajo** de lo que le pasó a todas en ese periodo, respecto de su propio promedio.
+
+#### DAG: los efectos de periodo cierran los choques comunes {.smaller}
+
+```{r}
+#| label: g-dag-twfe
+#| echo: false
+#| fig-width: 13
+#| fig-height: 4.9
+
+dag_tw <- dagitty('dag{
+  PIB  [exposure, pos="0,0"]
+  Vida [outcome,  pos="2,0"]
+  c    [latent,   pos="1,1.3"]
+  L    [pos="1,-1.3"]
+  PIB -> Vida
+  c -> PIB
+  c -> Vida
+  L -> PIB
+  L -> Vida
+}')
+roles_tw <- c(PIB = "Tratamiento", Vida = "Resultado", c = "Constante en el tiempo", L = "Choque común (año)")
+etq_tw <- c(PIB = "log PIB", Vida = "Esperanza\nde vida", c = "c\n(país)", L = "λ (año)")
+g_tw_fe <- dibuja_dag(dag_tw, roles_tw, etiquetas = etq_tw, latentes = "c", controlados = "c",
+                      titulo = "FE (sólo país)", subtitulo = "Abierta: PIB ← λ → esperanza de vida",
+                      leyenda = FALSE)
+g_tw_tw <- dibuja_dag(dag_tw, roles_tw, etiquetas = etq_tw, latentes = "c", controlados = c("c", "L"),
+                      titulo = "TWFE (país + año)", subtitulo = "Cerradas las dos puertas traseras") +
+  guides(fill = guide_legend(nrow = 2, override.aes = list(shape = 21, size = 7)))
+g_tw_fe + g_tw_tw
+```
+
+-   $\lambda_t$ = progreso médico y tecnológico mundial, crecimiento global: hace subir **a la vez** el PIB y la esperanza de vida de casi todos los países. Es un confusor que **varía en el tiempo** pero es **común** a todos: las dummies de año lo controlan.
+
+#### Double demeaning: la fórmula {.smaller}
+
+-   La transformación within de dos vías (**double demeaning**), para un panel balanceado:
+
+$$\ddot{Y}_{it} = Y_{it} - \bar{Y}_{i} - \bar{Y}_{ t} + \bar{Y}_{\cdot\cdot}$$
+
+Donde $\bar{Y}_{i}$ = promedio de la unidad $i$ (en todos los $t$); $\bar{Y}_{t}$ = promedio del periodo $t$ (en todas las unidades); $\bar{Y}_{\cdot\cdot}$ = promedio global.
+
+1.  **Restar el promedio de la unidad** → elimina diferencias *entre unidades*.
+2.  **Restar el promedio del periodo** → elimina diferencias *entre periodos*.
+3.  **Sumar el promedio global** → corrige la doble resta: el promedio de la unidad ya incluía el nivel general, y el del periodo también; sin sumarlo lo quitaríamos dos veces.
+
+::: fuente
+Con paneles desbalanceados la fórmula no es exacta; `plm()` y `feols()` resuelven el caso general.
+:::
+
+#### Double demeaning: ejemplo numérico {.smaller}
+
+:::::: columns
+::: {.column width="40%"}
+| Nombre | Año  | Días | Media persona |
+|--------|------|------|---------------|
+| Diego  | 2019 | 160  | 130           |
+| Diego  | 2020 | 100  | 130           |
+| Raúl   | 2019 | 150  | 145           |
+| Raúl   | 2020 | 140  | 145           |
+
+| Año  | Media del año |
+|------|---------------|
+| 2019 | 155           |
+| 2020 | 120           |
+
+-   Media global: $\bar{Y}_{\cdot\cdot} = 137.5$
+:::
+
+::: {.column width="60%"}
+$\ddot{h}_{it} = h_{it} - \bar{h}_{i} - \bar{h}_{t} + \bar{h}_{\cdot\cdot}$
+
+| Nombre | Año  | Cálculo doble           | Double demeaning |
+|--------|------|-------------------------|------------------|
+| Diego  | 2019 | 160 - 130 - 155 + 137.5 | +12.5            |
+| Diego  | 2020 | 100 - 130 - 120 + 137.5 | -12.5            |
+| Raúl   | 2019 | 150 - 145 - 155 + 137.5 | -12.5            |
+| Raúl   | 2020 | 140 - 145 - 120 + 137.5 | +12.5            |
+
+-   **Positivo:** más de lo que predicen juntos la media de la persona y la media del año. **Negativo:** menos.
+-   Diego bajó 60 días; en promedio todos bajaron 35. Lo "propio" de Diego es la diferencia: 60 − 35 = 25 = 12.5 − (−12.5).
+:::
+::::::
+
+#### Double demeaning en R {.smaller}
+
+```{r}
+#| label: TWFE_ddtrans
+#| echo: true
+
+# Ya tenemos las medias por país (parte IV); faltan las medias por año y la global
+df_gapmind <- df_gapmind |>
+  group_by(year) |>
+  mutate(lifeExp_year_mean   = mean(lifeExp),
+         logPIBper_year_mean = mean(log_PIBper)) |>
+  ungroup() |>
+  mutate(lifeExp_global_mean   = mean(lifeExp),
+         logPIBper_global_mean = mean(log_PIBper),
+         # y_it - media_i - media_t + media global
+         lifeExp_within_2way   = lifeExp - life_exp_aver - lifeExp_year_mean + lifeExp_global_mean,
+         logPIBper_within_2way = log_PIBper - log_PIBper_mean - logPIBper_year_mean + logPIBper_global_mean)
+
+m_FE2way_double <- lm(lifeExp_within_2way ~ logPIBper_within_2way, data = df_gapmind)
+coef(m_FE2way_double)["logPIBper_within_2way"]
+```
+
+-   El coeficiente del double demeaning (`r fmt(coef(m_FE2way_double)[2], 3)`) es el estimador TWFE. Como en FE, sus EE de `lm()` no son válidos (no descuentan los efectos fijos estimados).
+
+#### TWFE en R: `plm()` y `feols()` {.smaller}
+
+$$ Esperanza_{it} =\beta_i + \beta_t + \beta_1 \log(PIBpercap)_{it} + u_{it} $$
+
+```{r}
+#| label: TWFE0
+#| echo: true
+
+m_twfe  <- plm(lifeExp ~ log_PIBper, data = df_pdata, model = "within", effect = "twoways")
+m1_twfe <- feols(lifeExp ~ log_PIBper | country + year, data = df_gapmind)  # proyección más rápida en datos grandes
+```
+
+```{r}
+#| label: TWFEvsFE
+#| echo: false
+
+comp_fe_tw <- tibble(
+  Modelo = c("Efectos fijos (FE): país", "TWFE con plm(): país + año", "TWFE con feols(): país + año"),
+  b  = c(coef(m_FE2)[1], coef(m_twfe)[1], coef(m1_twfe)[1]),
+  ee = c(sqrt(vcov(m_FE2)[1, 1]), sqrt(vcov(m_twfe)[1, 1]), sqrt(vcov(m1_twfe, vcov = "iid")[1, 1])),
+  r2 = c(r.squared(m_FE2), r.squared(m_twfe), r2(m1_twfe, "wr2")))
+comp_fe_tw |>
+  transmute(Modelo, Coeficiente = fmt(b, 3), `EE clásico` = fmt(ee, 3), `t` = fmt(b / ee, 2),
+            `R² within` = fmt(r2, 3)) |>
+  kable(align = "lrrrr")
+```
+
+-   Al controlar por el año, el coeficiente cae de `r fmt(comp_fe_tw$b[1], 2)` a `r fmt(comp_fe_tw$b[2], 2)`: la mayor parte de lo que FE atribuía al PIB era la **tendencia común** a todos los países.
+-   `feols()` (paquete `fixest`) da el mismo coeficiente que `plm()` y que el double demeaning; usa un algoritmo de proyección más eficiente, útil con muchos efectos fijos.
+
+#### POLS vs. FE vs. TWFE en una imagen {.smaller}
+
+```{r}
+#| label: g-pols-fe-twfe
+#| echo: false
+#| fig-width: 13
+#| fig-height: 5
+
+b_3 <- c(coef(lm(lifeExp ~ log_PIBper, data = df_gapmind))[2], b_within, coef(m_FE2way_double)[2])
+etq_3 <- c(paste0("A. POLS: datos originales\npendiente = ", fmt(b_3[1], 2)),
+           paste0("B. FE: menos la media del país\npendiente = ", fmt(b_3[2], 2)),
+           paste0("C. TWFE: menos media de país y de año\npendiente = ", fmt(b_3[3], 2)))
+datos_3 <- bind_rows(
+  df_gapmind |> transmute(x = log_PIBper, y = lifeExp, year, panel = etq_3[1]),
+  df_gapmind |> transmute(x = log_PIBper_within, y = lifeExp_within, year, panel = etq_3[2]),
+  df_gapmind |> transmute(x = logPIBper_within_2way, y = lifeExp_within_2way, year, panel = etq_3[3])) |>
+  mutate(panel = factor(panel, levels = etq_3))
+
+ggplot(datos_3, aes(x, y)) +
+  geom_point(aes(colour = year), alpha = 0.45, size = 1.3) +
+  geom_smooth(method = "lm", se = FALSE, colour = col_dorado, linewidth = 1.6) +
+  facet_wrap(~panel, scales = "free") +
+  scale_colour_gradient(low = col_gris_cl, high = col_azul, name = "Año") +
+  labs(title = "La misma relación con tres comparaciones distintas (gapminder)",
+       x = "log PIB per cápita (transformado)", y = "Esperanza de vida (transformada)") +
+  tema_unam(14) +
+  theme(strip.text = element_text(face = "bold", size = 13), legend.key.width = unit(2, "cm"))
+```
+
+-   En B los puntos claros (años tempranos) quedan abajo a la izquierda y los oscuros arriba a la derecha: la pendiente FE mezcla el efecto del PIB con el **paso del tiempo**. En C ese patrón desaparece.
+
+#### Interpretación: FE vs. TWFE {.smaller}
+
+-   **FE:** sólo usa la variación de cada país a lo largo del tiempo.
+
+> "Cuando el PIB per cápita de un país aumenta 1%, su esperanza de vida es, en promedio, unos `r fmt(coef(m_FE2)[1] / 100 * 365, 1)` días mayor" (asociación within).
+
+-   **TWFE:** además descuenta lo que les pasó a **todos** los países en ese periodo.
+
+> "Cuando el PIB per cápita de un país crece 1% **más que el promedio mundial de ese periodo**, su esperanza de vida es unos `r fmt(coef(m_twfe)[1] / 100 * 365, 1)` días (`r fmt(coef(m_twfe)[1] / 100, 4)` años) mayor, descontando lo constante del país y los choques comunes."
+
+| Elemento de control | Qué significa para el coeficiente de `r fmt(coef(m_twfe)[1], 3)` |
+|-----------------------|-------------------------------------------------|
+| **Efectos fijos de país** ($\beta_i$) | Ya no se debe a características constantes del país (ser una isla, su cultura, instituciones que no cambian). |
+| **Efectos fijos de año** ($\beta_t$) | Ya no se debe a avances médicos globales, pandemias o tendencias mundiales que afectan a todos por igual en ese periodo. |
+
+::: ojo
+Sigue siendo una **asociación condicional**: confusores propios de cada país que cambian en el tiempo (guerras, epidemias locales, reformas de salud) y la causalidad inversa (más salud → más crecimiento) siguen abiertos.
+:::
+
+#### Prueba F: ¿hacen falta los efectos de periodo? {.smaller}
+
+$$
+H_0: \beta_t = 0 \text{ para todo } t \text{ (no hay efectos de periodo)} \qquad H_1: \text{al menos un } \beta_t \neq 0
+$$
+
+```{r}
+#| label: TWFEvsFE1
+#| echo: true
+
+f_tw_gap <- pFtest(m_twfe, m_FE2)   # TWFE vs FE (gapminder)
+f_tw_gap
+```
+
+-   $F =$ `r fmt(f_tw_gap$statistic, 2)`, p `r pval(f_tw_gap$p.value)`: hay efectos de periodo; buena parte de la variación within era común a todos los países.
+
+| Criterio | FE (sólo unidad) | TWFE (unidad + periodo) |
+|:----------------------|:---------------------------|:---------------------------|
+| Choques comunes | No hay choques temporales importantes | Choques macro, tendencias o cambios de política comunes |
+| Prueba F de periodo | No se rechaza $H_0$ | Se rechaza $H_0$ |
+| Costo | Más grados de libertad | Pierde $T-1$ parámetros; elimina variables que cambian igual para todos |
+
+#### TWFE en salarios: ¿por qué desaparece `exper`? {.smaller}
+
+```{r}
+#| label: TWFE_wage1
+#| echo: true
+
+m_twfe_wage <- plm(lwage ~ union + educ + exper + I(exper^2),
+                   data = pdata_wage, model = "within", effect = "twoways")
+coeftest(m_twfe_wage)
+f_tw_wage <- pFtest(m_twfe_wage, FE_plm_wage)
+```
+
+-   Prima sindical TWFE: `r fmt(coef(m_twfe_wage)["union"], 4)` ($\approx$ `r pp(exp(coef(m_twfe_wage)["union"]) - 1)`%), casi igual que FE (`r fmt(b_fe_w, 4)`).
+-   `exper` **desaparece** y no por tener "poca" variación: en `wagepan` todos trabajan cada año, así que $exper_{it} = exper_{i,1980} + (t - 1980)$. Lo constante lo quita el efecto de persona y la tendencia $t$ la quitan las dummies de año: es **colinealidad exacta**. $exper^2$ sí sobrevive (no es lineal en $t$).
+-   Prueba F de efectos de año: $F =$ `r fmt(f_tw_wage$statistic, 2)`, p = `r fmt(f_tw_wage$p.value, 3)`: no se rechaza al 5%; los choques comunes de cada año aportan poco a esta ecuación.
+
+::: fuente
+Wooldridge (2009), sec. 14.1 y Ejemplo 14.4: con dummies de año, la experiencia no puede distinguirse de una tendencia lineal.
+:::
+
+#### ¿Qué identifica TWFE? El puente a diferencias en diferencias {.smaller}
+
+:::::: columns
+::: {.column width="45%"}
+-   Con un tratamiento binario $D_{it}$, TWFE compara el **cambio** de las unidades que se tratan con el **cambio** de las que no, en los mismos periodos.
+-   Con dos grupos y dos periodos, TWFE **es** diferencias en diferencias (DiD).
+
+::: definicion
+**Tendencias paralelas:** sin el tratamiento, tratados y no tratados habrían cambiado **igual**. Es el supuesto de identificación de TWFE/DiD: no hay confusores propios del grupo tratado que cambien justo en el periodo del tratamiento.
+:::
+:::
+
+::: {.column width="55%"}
+```{r}
+#| label: g-did-organos
+#| echo: false
+#| fig-width: 7.2
+#| fig-height: 5
+
+medias_did <- od |>
+  mutate(Grupo = ifelse(California, "California", "Otros estados")) |>
+  group_by(Grupo, Quarter_Num) |> summarise(Rate = mean(Rate), .groups = "drop")
+
+ggplot(medias_did, aes(Quarter_Num, Rate, colour = Grupo)) +
+  geom_vline(xintercept = 3.5, linetype = "dotted", colour = "grey30") +
+  geom_line(linewidth = 1.6) + geom_point(size = 3) +
+  scale_colour_manual(values = c("California" = col_dorado, "Otros estados" = col_azul), name = NULL) +
+  scale_x_continuous(breaks = 1:6, labels = etq_trim) +
+  labs(title = "Donación de órganos: ¿cambió California\nmás que los demás?",
+       x = NULL, y = "Tasa promedio") +
+  tema_unam(14) + theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+:::
+::::::
+
+#### TWFE = DiD con los datos de donación de órganos {.smaller}
+
+```{r}
+#| label: did_twfe
+#| echo: true
+
+m_did <- feols(Rate ~ Treated | State + Quarter, data = od, cluster = ~State)  # TWFE
+
+tab_2x2 <- od |>
+  mutate(Grupo = ifelse(California, "California", "Otros estados"),
+         Periodo = ifelse(Quarter_Num >= 4, "Despues", "Antes")) |>
+  group_by(Grupo, Periodo) |> summarise(Rate = mean(Rate), .groups = "drop") |>
+  pivot_wider(names_from = Periodo, values_from = Rate) |>
+  mutate(Cambio = Despues - Antes)
+did_2x2 <- diff(rev(tab_2x2$Cambio))   # cambio de California - cambio de los otros
+c(TWFE = unname(coef(m_did)), DiD_medias = did_2x2)
+```
+
+-   TWFE con efectos de estado y de trimestre = diferencia de los cambios de medias: `r fmt(coef(m_did), 4)`. Bajo tendencias paralelas, la elección activa **redujo** la tasa de registro en California en unos `r pp(-coef(m_did), 1)` puntos porcentuales (EE agrupado por estado: `r fmt(se(m_did), 4)`).
+
+::: ojo
+**Siguiente clase:** con adopción **escalonada** (cada unidad se trata en un periodo distinto) y efectos que cambian en el tiempo, el coeficiente TWFE puede ser un promedio con pesos raros, incluso negativos (Goodman-Bacon, 2021). Por eso DiD tiene sus propios estimadores.
+:::
+
+::: notes
+Este es el puente con el tema de diferencias en diferencias. Con un solo periodo de adopción y panel balanceado, el coeficiente TWFE es exactamente la doble diferencia de medias, como muestra el código. La pregunta de identificación ya no es "¿hay c_i?" (eso lo resuelven los efectos de estado) ni "¿hubo un choque común?" (eso lo resuelven los efectos de trimestre), sino "¿algo más cambió sólo en California en el tercer trimestre de 2011?". Huntington-Klein (2021), cap. 18, usa exactamente esta regresión.
+:::
+
+## VI. Efectos aleatorios (RE) {.seccion background-color="#303864"}
+
+Cuando suponemos que la puerta trasera por $c_i$ está cerrada
+
+#### Efectos aleatorios: ¿$c_i$ es un parámetro o una variable aleatoria? {.smaller}
+
+-   En FE eliminamos $c_i$ con el demeaning porque sospechamos que está correlacionado con $\mathbf{x}_{it}$.
+-   En **efectos aleatorios (RE)** $c_i$ se deja en el error compuesto y se **supone** que no está correlacionado con las explicativas de **ningún** periodo:
+
+$$\text{Cov}(\mathbf{x}_{it},c_i) =0,~~~t = 1,2,...,T \qquad\text{y, más fuerte,}\qquad E(c_i |\mathbf{x}_{i1},...,\mathbf{x}_{iT}) = E(c_{i}) = 0$$
+
+-   La discusión de fondo **no** es "aleatorio vs. fijo": en ambos casos $c_i$ es una variable aleatoria. La pregunta es **si $c_i$ está correlacionado con $\mathbf{x}_{it}$** (Wooldridge, 2010, sec. 10.2.1).
+-   Si **no** lo está, FE es consistente pero **ineficiente**: tira a la basura la variación between, que en ese caso sería válida.
+
+::: ojo
+**En el DAG:** RE **supone** que la flecha $c_i \rightarrow x_{it}$ no existe. No cierra la puerta trasera: afirma que no hay puerta.
+:::
+
+#### ¿Por qué no basta POLS? Correlación serial y MCG {.smaller}
+
+-   Si $\text{Cov}(\mathbf{x}_{it}, c_i) = 0$, POLS ya es consistente, **pero** ignora que el error compuesto $v_{it} = c_i + u_{it}$ está correlacionado en el tiempo:
+
+$$\text{Corr}(v_{it},v_{is})  =  \frac{\sigma_{c}^2}{\sigma_{c}^2 +\sigma_{u}^2 }, \qquad t \neq s$$
+
+-   El método para estimar eficientemente cuando los errores tienen una estructura de correlación conocida es **Mínimos Cuadrados Generalizados (MCG/GLS)**. RE es MCG factible con la estructura que impone $c_i$.
+-   RE usa la variación **within y between**; FE sólo within. Con $T$ pequeño, los interceptos individuales de FE se estiman con poca precisión, aunque $\hat\beta_{FE}$ sigue siendo consistente cuando $N \to \infty$.
+-   Para que RE sea consistente se necesita **exogeneidad estricta** de $\mathbf{x}$ respecto del error compuesto (de $u_{it}$ **y** de $c_i$).
+
+#### El modelo RE en forma de sistema {.smaller}
+
+-   Apilando los $T$ periodos de la unidad $i$:
+
+$$  \textbf{y}_{i}= \textbf{X}_{i}\boldsymbol{\beta} +  \textbf{v}_{i}, \qquad \textbf{v}_{i} = c_i \textbf{j}_{T} + \textbf{u}_{i}$$
+
+Donde:
+
+-   $\textbf{y}_{i}$: vector $T \times 1$ de la variable dependiente; $\textbf{X}_{i}$: matriz $T \times K$ de explicativas.
+-   $\textbf{v}_{i}$: vector $T \times 1$ de errores compuestos.
+-   $c_{i}$: efecto individual no observado (un escalar, el mismo en los $T$ periodos).
+-   $\textbf{j}_{T}$: vector $T \times 1$ de unos.
+-   $\textbf{u}_{i}$: vector $T \times 1$ de errores idiosincráticos.
+
+#### Supuestos RE.1 y RE.2 {.smaller}
+
+-   **RE.1 Exogeneidad estricta:**
+
+$$a) ~ E(u_{it}|\mathbf{x_{i}},c_i) = 0 ,~~t=1,...,T \qquad\qquad b) ~ E(c_{i}| \mathbf{x_{i}}) = E(c_{i})=0$$
+
+con $\mathbf{x_{i}}\equiv(\mathbf{x_{i1}},\mathbf{x_{i2}},...,\mathbf{x_{iT}})$. La parte (a) es la de FE; la parte (b) es lo que **agrega** RE.
+
+-   Matriz de varianzas (incondicional) del error compuesto: $\Omega \equiv \mathbb{E}(\textbf{v}_i \textbf{v}_i')$, de $T \times T$.
+-   **RE.2 Rango completo:** $\Omega$ es definida positiva (se puede invertir) y
+
+$$rank\, E( \mathbf{X_{i}}' \Omega^{-1} \mathbf{X_{i}}) = K$$
+
+-   Garantiza que no haya colinealidad perfecta en el problema de MCG y que el estimador exista.
+
+::: fuente
+Wooldridge (2010), sec. 10.4.1.
+:::
+
+#### La estructura de $\Omega$: varianzas y covarianzas {.smaller}
+
+-   Para darle estructura a $\Omega$ se supone, para los errores idiosincráticos: (1) varianza constante, $E(u_{it}^2) = \sigma^2_{u}$; (2) sin correlación serial, $E(u_{it} u_{is}) = 0$, $t\neq s$.
+
+:::::: columns
+::: {.column width="50%"}
+**Varianza** (usando RE.1, $E(c_{i}u_{it}) = 0$):
+
+$$ E(v_{it}^2) =  E(c_{i}^2) +  E(u_{it}^2) + 2E(c_{i}u_{it})  =  \sigma^2_{c}  + \sigma^2_{u} $$
+:::
+
+::: {.column width="50%"}
+**Covarianza** ($t \neq s$):
+
+$$E(v_{it}v_{is}) = E[(c_{i} + u_{it})(c_{i}+u_{is})]$$
+
+$$= E(c_i^2) + E(c_iu_{is}) + E(u_{it}c_i) + E(u_{it}u_{is}) = \sigma^2_{c}$$
+:::
+::::::
+
+-   Por tanto $\Omega$ tiene la forma especial de **efectos aleatorios**:
+
+$$\Omega = \mathbb{E}(\mathbf{v}_i \mathbf{v}_i') = \begin{pmatrix}
+\sigma_c^2 + \sigma_u^2 & \sigma_c^2 & \cdots & \sigma_c^2 \\
+\sigma_c^2 & \sigma_c^2 + \sigma_u^2 & \cdots & \sigma_c^2 \\
+\vdots & \vdots & \ddots & \vdots \\
+\sigma_c^2 & \sigma_c^2 & \cdots & \sigma_c^2 + \sigma_u^2
+\end{pmatrix} = \sigma_{u} ^2\mathbf{I_{T}}+\sigma^2_{c}\mathbf{j_{T}}\mathbf{j'_{T}}$$
+
+#### RE.3 y la estimación de los componentes de varianza {.smaller}
+
+-   **RE.3 Homocedasticidad** (mantiene la forma de $\Omega$ condicional a $\mathbf{x}_i$):
+
+$$ a) ~ E(\mathbf{u}_i\mathbf{u}_i'|\mathbf{x_{i}},c_i) = \sigma^2_{u}\mathbf{I}_T \qquad\qquad b) ~ E(c^2_{i}|\mathbf{x_{i}}) = \sigma^2_{c}$$
+
+-   Como no conocemos $\Omega$, la estimamos: $\hat\Omega= \hat\sigma_{u} ^2\mathbf{I_{T}}+\hat\sigma^2_{c}\mathbf{j_{T}}\mathbf{j'_{T}}$, con los residuos $\hat{\hat{v}}_{it}$ de POLS:
+
+$$ \hat\sigma_v^2 = \frac{1}{NT-K} \sum_{i=1}^N \sum_{t=1}^T \hat{\hat{v}} _{it}^2 \qquad\qquad \hat\sigma_c^2 = \frac{1}{[NT(T-1)/2-K]} \sum_{i=1}^N \sum_{t=1}^{T-1} \sum_{s=t+1}^T \hat{\hat{v}}_{it} \hat{\hat{v}}_{is}$$
+
+-   $NT-K$ y $NT(T-1)/2-K$ son correcciones por grados de libertad; $\hat\sigma_c^2$ usa que $\sigma^2_{c} = E(v_{it}v_{is})$.
+-   Finalmente: $\hat\sigma_u^2 =  \hat\sigma_v^2 - \hat\sigma_c^2$.
+
+::: fuente
+Wooldridge (2010), sec. 10.4.1. `plm()` usa por omisión el método de Swamy y Arora, que estima los mismos componentes con los residuos within y between.
+:::
+
+#### El estimador RE: MCG factible y cuasi-demeaning {.smaller}
+
+-   Estimador de efectos aleatorios:
+
+$$
+\hat{\beta}_{RE} = \left( \sum_{i=1}^{N} \mathbf{X_i}' \hat{\Omega}^{-1} \mathbf{X_i} \right)^{-1} \left( \sum_{i=1}^{N} \mathbf{X_i}' \hat{\Omega}^{-1} \mathbf{y_i} \right)
+$$
+
+-   Equivale a POLS sobre datos **cuasi-centrados** (*quasi-demeaned*): se resta sólo una **fracción** $\theta$ de la media de cada unidad:
+
+$$ y_{it} - \theta\bar{y}_i = (\mathbf{x}_{it} - \theta\bar{\mathbf{x}}_i)\boldsymbol\beta + (v_{it} - \theta\bar{v}_i), \qquad \theta = 1 - \left[\frac{\sigma_u^2}{\sigma_u^2 + T\sigma_c^2}\right]^{1/2}$$
+
+-   $\theta = 0$ → **POLS** (no se resta nada). $\theta = 1$ → **FE** (se resta toda la media). RE queda **entre** los dos, más cerca de FE cuanto mayor es $T\sigma_c^2$ respecto de $\sigma_u^2$.
+
+::: fuente
+Wooldridge (2010), sec. 10.7.2 (allí el parámetro se denota $\lambda$; `plm()` lo reporta como `theta`).
+:::
+
+#### RE como punto intermedio entre POLS y FE {.smaller}
+
+```{r}
+#| label: g-theta
+#| echo: false
+#| fig-width: 13
+#| fig-height: 4.8
+
+# beta(theta): POLS sobre datos cuasi-centrados para una rejilla de theta
+beta_theta <- function(datos, y, xs, id, var, thetas = seq(0, 1, by = 0.02)) {
+  map_dfr(thetas, \(th) {
+    d <- datos |> group_by(.data[[id]]) |>
+      mutate(across(all_of(c(y, xs)), \(v) v - th * mean(v))) |> ungroup() |>
+      mutate(int = 1 - th)                      # el intercepto también se transforma
+    m <- lm(reformulate(c("0", "int", xs), y), data = d)
+    tibble(theta = th, b = unname(coef(m)[var]))
+  })
+}
+m_RE      <- plm(lifeExp ~ log_PIBper, data = df_pdata, model = "random")
+RE_wage   <- plm(lwage ~ union + educ + exper + I(exper^2), data = pdata_wage, model = "random")
+theta_gap <- ercomp(m_RE)$theta
+theta_wag <- ercomp(RE_wage)$theta
+
+curva_gap <- beta_theta(df_gapmind, "lifeExp", "log_PIBper", "country", "log_PIBper")
+curva_wag <- beta_theta(mutate(wagepan, exper2 = exper^2), "lwage",
+                        c("union", "educ", "exper", "exper2"), "nr", "union")
+puntos <- function(b_pols, b_re, b_fe, th) tibble(
+  theta = c(0, th, 1), b = c(b_pols, b_re, b_fe),
+  etq = c(paste0("POLS\n", fmt(b_pols, 3)), paste0("RE (θ = ", fmt(th, 2), ")\n", fmt(b_re, 3)),
+          paste0("FE\n", fmt(b_fe, 3))))
+graf_theta <- function(curva, pts, titulo, ylab) {
+  ggplot(curva, aes(theta, b)) +
+    geom_line(colour = col_gris, linewidth = 1.3) +
+    geom_point(data = pts, aes(colour = etq), size = 5, show.legend = FALSE) +
+    geom_text(data = pts, aes(label = etq), vjust = -0.7, size = 4.3, lineheight = 0.9) +
+    scale_colour_manual(values = c(col_gris, col_dorado, col_azul)[order(pts$theta)] |> setNames(pts$etq)) +
+    scale_x_continuous(breaks = seq(0, 1, 0.25)) +
+    scale_y_continuous(expand = expansion(mult = c(0.1, 0.3))) +
+    labs(title = titulo, x = "θ (fracción de la media que se resta)", y = ylab) +
+    tema_unam(15)
+}
+g_th1 <- graf_theta(curva_gap, puntos(coef(pooled_plm)[2], coef(m_RE)[2], coef(m_FE2)[1], theta_gap),
+                    "gapminder: log PIB → esperanza de vida", "Coeficiente")
+g_th2 <- graf_theta(curva_wag, puntos(b_pw["union"], coef(RE_wage)["union"], b_fe_w, theta_wag),
+                    "wagepan: prima sindical", NULL)
+g_th1 + g_th2
+```
+
+-   La curva gris es $\hat\beta$ al restar una fracción $\theta$ de las medias. RE es el punto de esa curva en el $\hat\theta$ estimado: **un promedio ponderado** de la información between (que domina cerca de $\theta = 0$) y within ($\theta = 1$).
+-   En `wagepan` la prima pasa de `r fmt(b_pw["union"], 3)` (POLS) a `r fmt(coef(RE_wage)["union"], 3)` (RE, $\hat\theta =$ `r fmt(theta_wag, 2)`) y a `r fmt(b_fe_w, 3)` (FE). Si la puerta trasera por $c_i$ está abierta, RE **hereda parte del sesgo** de POLS.
+
+::: notes
+La curva se construye corriendo POLS sobre y - θ·media(y) y x - θ·media(x) para θ entre 0 y 1 (el intercepto se multiplica por 1 - θ). En θ = 0 coincide con POLS y en θ = 1 con FE. El punto dorado reproduce exactamente el coeficiente de `plm(model = "random")`. Wooldridge (2009, Ej. 14.4) comenta lo mismo para wagepan: con θ cercano a 0.64, las estimaciones RE de las variables que cambian en el tiempo quedan más cerca de FE que de POLS.
+:::
+
+#### Ventajas, desventajas y comparación FE vs. RE {.smaller}
+
+:::::: columns
+::: {.column width="45%"}
+**RE: ventajas**
+
+-   Por la estructura impuesta a los errores, estimaciones **más precisas** (EE menores) si sus supuestos se cumplen.
+-   Usa la variación within **y** between (ponderadas por $\theta$).
+-   Permite estimar efectos de variables **constantes en el tiempo** (educación, sexo).
+
+**RE: desventaja clave**
+
+-   Necesita que $c_i$ **no** esté correlacionado con las explicativas. ¿Los rasgos fijos de cada país se relacionan con su PIB per cápita? Casi seguro que sí.
+:::
+
+::: {.column width="55%"}
+| Característica | FE | RE |
+|------------------------|-------------------------|-------------------------|
+| Variabilidad entre unidades | Absorbida por efectos específicos | Parte del error compuesto |
+| $c_i$ y las explicativas | Pueden estar correlacionados | No correlacionados (supuesto) |
+| Variables constantes en el tiempo | No estimables | Estimables |
+| Variación usada | Within | Within + between (vía $\theta$) |
+| Eficiencia | Menor | Mayor (si RE.1–RE.3) |
+:::
+::::::
+
+-   FE es más usado porque es difícil defender que $c_i$ y $\mathbf{x}_{it}$ no estén correlacionados. Cuando las unidades son estados, países o provincias (no una muestra aleatoria de una población grande), suele preferirse FE. **La pregunta clave:** ¿es creíble que $c_i$ no esté correlacionado con $\mathbf{x}_{it}$?
+
+#### RE en R: componentes de varianza y $\theta$ (gapminder) {.smaller}
+
+```{r}
+#| label: RE
+#| echo: true
+
+m_RE <- plm(lifeExp ~ log_PIBper, data = df_pdata, model = "random")
+coeftest(m_RE)
+ercomp(m_RE)
+```
+
+```{r}
+#| label: RE_aux
+#| echo: false
+
+ec_gap <- ercomp(m_RE)
+s2_u <- ec_gap$sigma2[["idios"]]; s2_c <- ec_gap$sigma2[["id"]]
+```
+
+-   **Idiosincrático:** $\hat\sigma_u^2 =$ `r fmt(s2_u, 2)` ($\hat\sigma_u =$ `r fmt(sqrt(s2_u), 2)` años): variación de la esperanza de vida de un país alrededor de su nivel propio que el PIB no explica.
+-   **Individual:** $\hat\sigma_c^2 =$ `r fmt(s2_c, 2)` ($\hat\sigma_c =$ `r fmt(sqrt(s2_c), 2)` años): las diferencias **de nivel** entre países no explicadas por el PIB son grandes. (No dice que la **pendiente** cambie entre países: el modelo supone una pendiente común.)
+-   **Proporción:** el `r pp(s2_c / (s2_c + s2_u))`% de la varianza del error compuesto es individual; por eso $\text{Corr}(v_{it}, v_{is}) =$ `r fmt(s2_c / (s2_c + s2_u), 2)`.
+-   $\hat\theta =$ `r fmt(ec_gap$theta, 3)`: RE resta el `r pp(ec_gap$theta, 0)`% de la media de cada país; su coeficiente (`r fmt(coef(m_RE)[2], 3)`) queda entre POLS (`r fmt(coef(pooled_plm)[2], 3)`) y FE (`r fmt(coef(m_FE2)[1], 3)`), más cerca de FE.
+
+#### Prueba de Hausman: idea y lectura causal {.smaller}
+
+-   Hausman (1978): si $c_i$ no está correlacionado con $\mathbf{x}_{it}$, FE y RE son **ambos** consistentes y deberían parecerse; si lo está, sólo FE es consistente y se separan.
+
+$$
+H_0: \text{Cov}(x_{it}, c_i) = 0 \text{ (RE consistente y eficiente)} \qquad
+H_1: \text{Cov}(x_{it}, c_i) \neq 0 \text{ (sólo FE consistente)}
+$$
+
+$$
+H = (\hat\beta_{FE} - \hat\beta_{RE})'[\widehat{Var}(\hat\beta_{FE}) - \widehat{Var}(\hat\beta_{RE})]^{-1}(\hat\beta_{FE} - \hat\beta_{RE}) \sim \chi^2_k
+$$
+
+::: idea
+**Lectura causal:** rechazar $H_0$ es evidencia de que la puerta trasera $x_{it} \leftarrow c_i \rightarrow y_{it}$ está **abierta**: POLS y RE están sesgados y FE es preferible.
+:::
+
+::: ojo
+**Cuidado:** (1) la versión clásica supone que RE es **eficiente** (RE.3: homocedasticidad, sin correlación serial); si no, hay que usar una versión **robusta** (regresión auxiliar tipo Mundlak con EE agrupados). (2) **No rechazar** no prueba que $\text{Cov} = 0$ (puede ser falta de potencia). (3) Aunque gane FE, sigue sin cerrar confusores que varían en el tiempo.
+:::
+
+::: fuente
+Hausman (1978); Mundlak (1978); Wooldridge (2010), sec. 10.7.3.
+:::
+
+#### Prueba de Hausman en R: clásica y robusta {.smaller}
+
+```{r}
+#| label: REHausman
+#| echo: true
+
+wagepan$exper2 <- wagepan$exper^2   # la versión auxiliar requiere la variable creada
+pdata_wage2 <- pdata.frame(wagepan, index = c("nr", "year"))
+vc_cl <- function(x) vcovHC(x, method = "arellano", type = "HC1")   # agrupada por unidad
+
+h_gap   <- phtest(m_FE2, m_RE)                                           # clásica
+h_gap_r <- phtest(lifeExp ~ log_PIBper, data = df_pdata, method = "aux", vcov = vc_cl)
+h_wag   <- phtest(FE_plm_wage, RE_wage)
+h_wag_r <- phtest(lwage ~ union + educ + exper + exper2, data = pdata_wage2, method = "aux", vcov = vc_cl)
+```
+
+```{r}
+#| label: REHausman_tabla
+#| echo: false
+
+tibble(Datos = rep(c("gapminder", "wagepan"), each = 2),
+       Prueba = rep(c("Clásica", "Robusta (aux., EE agrupados)"), 2),
+       h = list(h_gap, h_gap_r, h_wag, h_wag_r)) |>
+  mutate(`χ²` = map_chr(h, \(x) fmt(x$statistic, 2)),
+         gl = map_chr(h, \(x) as.character(x$parameter)),
+         `p-valor` = map_chr(h, \(x) pval(x$p.value))) |>
+  select(-h) |> kable(align = "llrrr")
+```
+
+-   **wagepan:** ambas versiones rechazan $H_0$: la afiliación sindical está correlacionada con $c_i$ → FE.
+-   **gapminder:** la clásica rechaza (p = `r fmt(h_gap$p.value, 3)`), pero la robusta **no** al 5% (p = `r fmt(h_gap_r$p.value, 3)`): con 142 países y errores correlacionados en el tiempo, la evidencia es más débil de lo que sugiere la versión clásica.
+
+#### ¿RE o POLS? Prueba LM de Breusch–Pagan {.smaller}
+
+-   $H_0: \sigma_c^2 = 0$ → no hay efecto individual; POLS es suficiente.
+-   $H_1: \sigma_c^2 > 0$ → hay efecto individual; RE es preferible a POLS (por eficiencia).
+
+```{r}
+#| label: REBP
+#| echo: true
+
+bp_gap <- plmtest(pooled_plm, type = "bp")
+bp_wag <- plmtest(pooled_plm_wage, type = "bp")
+c(gapminder = unname(bp_gap$statistic), wagepan = unname(bp_wag$statistic))
+```
+
+-   Estadísticos $\chi^2_1$ de `r fmt(bp_gap$statistic, 1)` (gapminder) y `r fmt(bp_wag$statistic, 1)` (wagepan), p-valores `r pval(bp_gap$p.value)`: hay heterogeneidad individual en ambos.
+
+::: ojo
+**Secuencia de pruebas:** F (¿hay $c_i$?) y Breusch–Pagan (¿$\sigma_c^2 > 0$?) dicen que **existe** heterogeneidad. Sólo Hausman pregunta si está **correlacionada** con $\mathbf{x}$, que es lo que decide entre RE y FE.
+:::
+
+::: fuente
+Breusch y Pagan (1980); Wooldridge (2010), sec. 10.4.4.
+:::
+
+## VII. Ejercicio final: del DAG al estimador {.seccion background-color="#303864"}
+
+Una pregunta (la prima sindical) · un DAG · cinco estimadores
+
+#### El DAG de la prima sindical y qué cierra cada estimador {.smaller}
+
+:::::: columns
+::: {.column width="44%"}
+```{r}
+#| label: g-dag-cierre
+#| echo: false
+#| fig-width: 7.4
+#| fig-height: 6
+
+dag_cierre <- dagitty('dag{
+  union   [exposure, pos="0,0"]
+  lwage   [outcome,  pos="3,0"]
+  c       [latent,   pos="1.5,2.8"]
+  L       [pos="1.5,-1.7"]
+  married [pos="1.5,0.95"]
+  ylag    [pos="-0.4,-1.7"]
+  union -> lwage
+  c -> union
+  c -> lwage
+  c -> married
+  L -> union
+  L -> lwage
+  married -> union
+  married -> lwage
+  ylag -> union
+}')
+dibuja_dag(dag_cierre,
+           roles = c(union = "Tratamiento", lwage = "Resultado", c = "Constante en el tiempo",
+                     L = "Choque común (año)", married = "Varía en el tiempo", ylag = "Resultado pasado"),
+           etiquetas = c(union = "Sindicato\n(t)", lwage = "log salario\n(t)", c = "c\n(persona)",
+                         L = "λ (año)", married = "Casado\n(t)", ylag = "salario\n(t-1)"),
+           latentes = "c", tam_nodo = 27, tam_texto = 3.4) +
+  guides(fill = guide_legend(nrow = 3, override.aes = list(shape = 21, size = 7)))
+```
+:::
+
+::: {.column width="56%"}
+| Camino | POLS | RE | FE | TWFE | TWFE + casado |
+|--------|:----:|:--:|:--:|:----:|:-------------:|
+| sind. ← $c$ → salario | abierto | abierto\* | **cerrado** | **cerrado** | **cerrado** |
+| sind. ← $\lambda$ → salario | abierto | abierto | abierto | **cerrado** | **cerrado** |
+| sind. ← casado → salario | abierto | abierto | abierto | abierto | **cerrado** |
+| salario$_{t-1}$ → sind. | — | — | viola FE.1 | viola FE.1 | viola FE.1 |
+
+\*RE **supone** que la flecha $c \rightarrow$ sindicato no existe; $\hat\theta$ sólo resta una parte de $c$.
+
+-   Todos incluyen `educ`, `exper` y `exper²` (cuando son identificables).
+-   El DAG es un **supuesto**: "casado" podría ser también consecuencia del salario (y entonces no habría que controlarlo).
+:::
+::::::
+
+#### Estimación: cinco especificaciones con EE agrupados por persona {.smaller}
+
+```{r}
+#| label: cierre_est
+#| echo: true
+
+TWFE_married <- plm(lwage ~ union + educ + exper + I(exper^2) + married,
+                    data = pdata_wage, model = "within", effect = "twoways")
+modelos <- list(POLS = pooled_plm_wage, RE = RE_wage, FE = FE_plm_wage,
+                TWFE = m_twfe_wage, `TWFE + casado` = TWFE_married)
+
+res_cierre <- imap_dfr(modelos, \(m, nom) tibble(
+  Modelo  = nom,
+  b       = unname(coef(m)["union"]),
+  ee_clas = sqrt(vcov(m)["union", "union"]),
+  ee_clus = sqrt(vcovHC(m, method = "arellano", type = "HC1")["union", "union"])))
+```
+
+```{r}
+#| label: cierre_tabla
+#| echo: false
+
+cierra <- c(POLS = "Ninguna", RE = "Ninguna (supone que c no confunde)", FE = "c",
+            TWFE = "c y λ", `TWFE + casado` = "c, λ y casado")
+res_cierre |>
+  transmute(Modelo, `Puertas que cierra` = cierra[Modelo],
+            `β union` = fmt(b, 4), `Prima (%)` = pp(exp(b) - 1),
+            `EE clásico` = fmt(ee_clas, 4), `EE agrupado` = fmt(ee_clus, 4),
+            `IC 95% (agrupado)` = paste0("[", fmt(b - 1.96 * ee_clus, 3), ", ", fmt(b + 1.96 * ee_clus, 3), "]")) |>
+  kable(align = "llrrrrr")
+```
+
+#### La prima sindical según el estimador {.smaller}
+
+```{r}
+#| label: g-cierre
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5.2
+
+niv <- names(modelos)
+datos_g <- res_cierre |>
+  mutate(pos = match(Modelo, niv)) |>
+  pivot_longer(c(ee_clas, ee_clus), names_to = "tipo", values_to = "ee") |>
+  mutate(tipo = recode(tipo, ee_clas = "IC 95% con EE clásico", ee_clus = "IC 95% con EE agrupado por persona"),
+         y = pos + ifelse(tipo == "IC 95% con EE clásico", 0.15, -0.15))
+
+ggplot(datos_g, aes(x = b, y = y, colour = tipo)) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_errorbarh(aes(xmin = b - 1.96 * ee, xmax = b + 1.96 * ee), height = 0.12, linewidth = 1.3) +
+  geom_point(size = 3.5) +
+  geom_text(data = filter(datos_g, tipo == "IC 95% con EE agrupado por persona"),
+            aes(label = fmt(b, 3)), vjust = -0.9, size = 4.6, colour = "grey15") +
+  scale_y_continuous(breaks = seq_along(niv), labels = niv, trans = "reverse",
+                     expand = expansion(add = c(0.45, 0.45))) +
+  scale_colour_manual(values = c("IC 95% con EE clásico" = col_gris, "IC 95% con EE agrupado por persona" = col_azul),
+                      name = NULL) +
+  labs(title = "Coeficiente de union en la ecuación de log(salario), wagepan",
+       subtitle = "Punto: estimación. Barras: IC 95% con EE clásicos (gris) y agrupados por persona (azul)",
+       x = "Coeficiente de union (≈ cambio proporcional del salario)", y = NULL) +
+  tema_unam(16)
+```
+
+#### ¿Por qué cambia el coeficiente? Lectura con el DAG {.smaller}
+
+```{r}
+#| label: cierre_aux
+#| echo: false
+
+bc <- setNames(res_cierre$b, res_cierre$Modelo)
+razon_ee <- range(res_cierre$ee_clus / res_cierre$ee_clas)
+```
+
+-   **POLS → FE** (`r fmt(bc["POLS"], 3)` → `r fmt(bc["FE"], 3)`): al cerrar la puerta $c_i$, la prima cae a menos de la mitad. Lectura: quienes se afilian tienen, en promedio, rasgos fijos asociados a salarios **altos**; POLS les atribuye al sindicato (Wooldridge, 2009, Ej. 14.4).
+-   **RE** (`r fmt(bc["RE"], 3)`, $\hat\theta =$ `r fmt(theta_wag, 2)`): resta sólo parte de la media de cada persona, así que conserva parte del sesgo de POLS. Hausman rechaza (robusta: p `r pval(h_wag_r$p.value)`): el supuesto de RE no es creíble aquí.
+-   **FE → TWFE** (`r fmt(bc["FE"], 3)` → `r fmt(bc["TWFE"], 3)`): casi no cambia. Los choques comunes de cada año no confunden la prima (prueba F de año: p = `r fmt(f_tw_wage$p.value, 3)`).
+-   **TWFE → + casado** (`r fmt(bc["TWFE"], 3)` → `r fmt(bc["TWFE + casado"], 3)`): controlar un confusor observado que varía en el tiempo mueve poco el coeficiente; **no** sabemos qué pasa con los que no observamos.
+-   **Errores estándar:** los agrupados por persona son entre `r fmt(razon_ee[1], 2)` y `r fmt(razon_ee[2], 2)` veces los clásicos. La prima FE sigue siendo distinta de cero, pero con un IC bastante más ancho.
+
+::: notes
+**Texto de apoyo para el expositor:** leer la tabla de caminos de izquierda a derecha y la gráfica de arriba hacia abajo. Cada paso cierra una puerta trasera adicional, y el coeficiente se mueve en proporción a lo que esa puerta "contaminaba". El salto grande ocurre al cerrar c_i: es la evidencia de que la afiliación no es aleatoria respecto de la habilidad o la motivación. Ningún estimador de esta tabla cierra la retroalimentación (salario pasado → afiliación); para eso hacen falta modelos dinámicos o instrumentos, que se ven en la clase de panel dinámico.
+:::
+
+#### Qué se concluye y qué **no** se concluye {.smaller}
+
+::::: columns
+::: {.column width="50%"}
+**Sí se concluye**
+
+-   La prima "bruta" de POLS (`r pp(exp(bc["POLS"]) - 1)`%) está inflada por la heterogeneidad fija: al comparar a cada hombre consigo mismo baja a `r pp(exp(bc["FE"]) - 1)`%.
+-   La elección entre RE y FE es una pregunta sobre la flecha $c_i \rightarrow x_{it}$; aquí los datos la respaldan (Hausman rechaza).
+-   Con EE agrupados por persona la prima within sigue siendo positiva: IC 95% de `r fmt(bc["FE"] - 1.96 * res_cierre$ee_clus[3], 3)` a `r fmt(bc["FE"] + 1.96 * res_cierre$ee_clus[3], 3)`.
+-   La prima FE/TWFE es la de los `r n_cambia` hombres que **cambian** de estatus sindical.
+:::
+
+::: {.column width="50%"}
+**No se concluye**
+
+-   Que `r pp(exp(bc["TWFE"]) - 1)`% sea **el** efecto causal: siguen abiertas las puertas por confusores que varían en el tiempo no observados (cambio de empleo, de industria).
+-   Que se cumpla la **exogeneidad estricta**: si un choque salarial lleva a afiliarse después, FE y TWFE están sesgados.
+-   Que la prima sea igual para quienes nunca cambian de estatus.
+-   Que un coeficiente estable entre TWFE y TWFE + casado "valide" el modelo: sólo dice que **ese** confusor importa poco.
+:::
+:::::
+
+::: fuente
+Wooldridge (2009), Ej. 14.4 (wagepan: POLS, RE y FE); Vella y Verbeek (1998) modelan explícitamente la endogeneidad dinámica de la afiliación; Huntington-Klein (2021), caps. 8 y 16.
+:::
+
+## VIII. Cierre {.seccion background-color="#303864"}
+
+Conclusiones, errores comunes y resumen
+
+#### Conclusiones generales {.smaller}
+
+-   **Datos panel:** observar a las mismas unidades en el tiempo permite comparar a cada una consigo misma. Primero: formato long, índice $(i, t)$ y `pdim()`.
+-   **POLS** es consistente sólo si $\text{Cov}(\mathbf{x}_{it}, c_i) = 0$, y aun así necesita EE **agrupados** por la correlación serial del error compuesto.
+-   **FE** elimina $c_i$ con el demeaning: cierra **todas** las puertas traseras constantes en el tiempo, observadas o no, a cambio de descartar la variación between y las variables fijas.
+-   **TWFE** cierra además los choques comunes de cada periodo; con un tratamiento binario es **diferencias en diferencias** y descansa en **tendencias paralelas**.
+-   **RE** es un promedio entre POLS y FE (vía $\theta$); sólo es válido si $c_i$ no está correlacionado con $\mathbf{x}$. Hausman (mejor en su versión robusta) evalúa ese supuesto.
+-   **Causalidad:** ningún estimador de panel cierra confusores que varían en el tiempo ni la causalidad inversa. La lectura causal exige **exogeneidad estricta** y un DAG creíble.
+
+#### Conclusiones generales: la imagen que hay que recordar {.smaller}
+
+```{r}
+#| label: plot_final
+#| echo: false
+#| fig-width: 13
+#| fig-height: 5
+
+g_dm_a + g_dm_b
+```
+
+-   POLS mezcla diferencias **entre** unidades (contaminadas por $c_i$) con cambios **dentro** de cada unidad. FE se queda sólo con lo segundo.
+
+#### ¿Qué estimador elegir? {.smaller}
+
+| Criterio | POLS | FE | TWFE | RE |
+|------------------|------------------|------------------|------------------|------------------|
+| **Supuesto sobre $c_i$** | No correlacionado con $\mathbf{x}$ | Puede estar correlacionado | Puede estar correlacionado | No correlacionado con $\mathbf{x}$ |
+| **Choques comunes** | Sólo con dummies de año | Sólo con dummies de año | Controlados | Sólo con dummies de año |
+| **Variación usada** | Within + between (sin ponderar) | Within | Within, neto del periodo | Within + between (vía $\theta$) |
+| **Variables constantes en $t$** | Estimables | No | No | Estimables |
+| **Prueba relevante** | F y LM (¿hay $c_i$?) | Hausman vs. RE | F de efectos de periodo | Hausman vs. FE |
+| **En R** | `plm(model = "pooling")` | `plm(model = "within")`, `feols()` con EF de `id` | `effect = "twoways"`, `feols()` con EF de `id` y `t` | `plm(model = "random")` |
+
+::: idea
+**Siempre:** errores estándar **agrupados por unidad** (o al nivel en que se asigna el tratamiento).
+:::
+
+#### Errores comunes {.smaller}
+
+::: ojo
+1.  Leer el coeficiente de POLS como causal cuando $c_i$ puede estar correlacionado con $\mathbf{x}$.
+2.  Creer que FE "controla todo": no controla confusores que **varían en el tiempo** ni la **causalidad inversa** (exogeneidad estricta).
+3.  Esperar un coeficiente para variables constantes en el tiempo (educación en `wagepan`, sexo) en FE: se eliminan.
+4.  Decir que `exper` "tiene poca variación" en TWFE: con dummies de año es **exactamente colineal**.
+5.  Usar EE clásicos o sólo robustos a heterocedasticidad en panel: hay que **agrupar por unidad**.
+6.  Reportar los EE de `lm()` después de un demeaning manual (grados de libertad incorrectos).
+7.  Leer "no rechazo Hausman" como prueba de que RE es correcto, o usar la versión clásica con errores heterocedásticos o autocorrelacionados.
+8.  Interpretar el coeficiente TWFE con adopción **escalonada** como un efecto promedio limpio (siguiente clase: DiD).
+9.  Olvidar que FE identifica con quienes **cambian** de $x$: el efecto es el de esas unidades.
+:::
+
+#### Resumen {.smaller}
+
+| Concepto | Ecuación / idea | En R |
+|------------------|-------------------------------|------------------|
+| Modelo de efectos no observados | $y_{it}= \mathbf{x}_{it}\boldsymbol{\beta} + c_{i}+ u_{it}$, $v_{it} = c_i + u_{it}$ | `pdata.frame(d, index = c("id", "t"))` |
+| POLS | MCO sobre los datos apilados | `plm(..., model = "pooling")` |
+| FE (within) | $\ddot{y}_{it} = \ddot{\mathbf{x}}_{it}\boldsymbol\beta + \ddot{u}_{it}$ | `plm(..., model = "within")`, `feols()` con EF de `id` |
+| TWFE | $\ddot{Y}_{it} = Y_{it} - \bar{Y}_{i} - \bar{Y}_{t} + \bar{Y}_{\cdot\cdot}$ | `effect = "twoways"`, `feols()` con EF de `id` y `t` |
+| RE | $y_{it} - \theta\bar{y}_i = (\mathbf{x}_{it} - \theta\bar{\mathbf{x}}_i)\boldsymbol\beta + \dots$ | `plm(..., model = "random")`, `ercomp()` |
+| Pruebas | F (POLS vs FE), LM (POLS vs RE), Hausman (RE vs FE) | `pFtest()`, `plmtest()`, `phtest()` |
+| EE agrupados | Correlación libre dentro de cada unidad | `vcovHC(m, method = "arellano")`, `feols(..., cluster = ~id)` |
+
+-   **Identificación:** FE y TWFE son causales si, una vez eliminados $c_i$ (y $\lambda_t$), $\mathbf{x}_{it}$ es **estrictamente exógena**: no quedan confusores que varíen en el tiempo ni retroalimentación de $y$ a $x$.
+
+#### Referencias {.smaller}
+
+::: {style="font-size: 0.85em;"}
+-   Bertrand, M., Duflo, E. y Mullainathan, S. (2004). How Much Should We Trust Differences-in-Differences Estimates? *Quarterly Journal of Economics*, 119(1), 249–275.
+-   Breusch, T. S. y Pagan, A. R. (1980). The Lagrange Multiplier Test and its Applications to Model Specification in Econometrics. *Review of Economic Studies*, 47(1), 239–253.
+-   Cameron, A. C. y Miller, D. L. (2015). A Practitioner's Guide to Cluster-Robust Inference. *Journal of Human Resources*, 50(2), 317–372.
+-   Croissant, Y. y Millo, G. (2008). Panel Data Econometrics in R: The plm Package. *Journal of Statistical Software*, 27(2), 1–43.
+-   Goodman-Bacon, A. (2021). Difference-in-Differences with Variation in Treatment Timing. *Journal of Econometrics*, 225(2), 254–277.
+-   Hausman, J. A. (1978). Specification Tests in Econometrics. *Econometrica*, 46(6), 1251–1271.
+-   Huntington-Klein, N. (2021). *The Effect: An Introduction to Research Design and Causality*. Chapman & Hall/CRC. Versión en línea: <https://theeffectbook.net> (caps. 6–8, 16 y 18).
+-   Kessler, J. B. y Roth, A. E. (2014). Getting More Organs for Transplantation. *American Economic Review*, 104(5), 425–430.
+-   Mundlak, Y. (1978). On the Pooling of Time Series and Cross Section Data. *Econometrica*, 46(1), 69–85.
+-   Vella, F. y Verbeek, M. (1998). Whose Wages Do Unions Raise? A Dynamic Model of Unionism and Wage Rate Determination for Young Men. *Journal of Applied Econometrics*, 13(2), 163–183.
+-   Wooldridge, J. M. (2009). *Introductory Econometrics: A Modern Approach* (4a ed.). South-Western Cengage Learning. Caps. 13–14.
+-   Wooldridge, J. M. (2010). *Econometric Analysis of Cross Section and Panel Data* (2a ed.). MIT Press. Caps. 7 (sec. 7.8) y 10.
+:::

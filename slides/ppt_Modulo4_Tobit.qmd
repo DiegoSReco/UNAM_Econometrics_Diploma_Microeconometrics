@@ -1,0 +1,1803 @@
+---
+title: "Diplomado Econometría Modulo IV:<br> Modelo Tobit y Selección Muestral (Heckman)"
+subtitle: "Universidad Nacional Autónoma de México (UNAM)<br>Facultad de Economía"
+author: "Mtro. Diego Sánchez Rojas"
+editor: visual
+title-slide-attributes:
+  data-background-color: "#303864"
+execute:
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    fig.align: center
+    dpi: 120
+format:
+  revealjs:
+    theme: [default, unam.scss]
+    center-subtitle-slide: false
+    slide-number: c/t
+    self-contained: true
+    slide-level: 4
+    incremental: false
+    fig-width: 10
+    fig-height: 5.5
+    include-in-header:
+      text: |
+        <style>
+        .reveal .slides section.seccion h2 { color: #FFFFFF; border-bottom: 4px solid #F5CD3D; padding-bottom: .2em; }
+        .reveal .slides section.seccion p { color: #F5CD3D; }
+        .reveal .slides section.seccion strong { color: #FFFFFF; }
+        .reveal .fuente { font-size: 0.6em; color: #5E5E5E; margin-top: 0.6em; }
+        .reveal .pregunta { border: 2px dashed #303864; padding: .4em .8em; border-radius: 6px; margin: .5em 0; }
+        .reveal .definicion code { color: #F5CD3D; background: transparent; }
+        .reveal .nota-pie { font-size: 0.6em; color: #5E5E5E; }
+        .reveal .cell-output pre code { line-height: 1.15; max-height: 520px; }
+        .reveal table { font-size: 0.72em; }
+        </style>
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Paquetes (mismos del script script_Tobit_Heckman.R + los necesarios para DAGs y gráficas)
+if (!require(pacman, quietly = TRUE)) {install.packages('pacman')}
+library(pacman)
+p_load('wooldridge', 'tidyverse', 'censReg', 'AER', 'sampleSelection',
+       'ggdag', 'dagitty', 'patchwork', 'knitr', 'stargazer', 'skimr')
+
+# Paleta UNAM para todas las gráficas
+col_azul    <- "#303864"
+col_azul_os <- "#182038"
+col_dorado  <- "#F5CD3D"
+col_gris    <- "#8C8C8C"
+col_gris_cl <- "#C8C8C8"
+
+tema_unam <- function(base_size = 16) {
+  theme_minimal(base_size = base_size) +
+    theme(plot.title = element_text(face = "bold", colour = col_azul),
+          plot.subtitle = element_text(colour = "grey30"),
+          legend.position = "bottom",
+          panel.grid.minor = element_blank())
+}
+
+# Formato de números para el texto
+fmt <- function(x, d = 3) formatC(as.numeric(x), format = "f", digits = d)
+pp  <- function(x, d = 1) formatC(100 * as.numeric(x), format = "f", digits = d)
+
+# Función auxiliar para dibujar DAGs con los colores de la clase
+dibuja_dag <- function(dag, roles, desc, condicionado = character(0),
+                       latentes = character(0), resaltar = character(0), nudge = -0.35) {
+  niveles <- c("Tratamiento", "Resultado (latente)", "Observado", "Confusor",
+               "Mediador", "No observado", "Selección", "Exclusión")
+  td <- tidy_dagitty(dag) |>
+    dplyr::mutate(
+      rol  = factor(roles[name], levels = niveles),
+      cond = if_else(name %in% condicionado, "Condicionado (define la muestra)", "No condicionado"),
+      tipo_arista = if_else(name %in% latentes, "dashed", "solid"),
+      col_arista  = if_else(paste(name, to, sep = "->") %in% resaltar, col_dorado, "grey35"),
+      ancho_arista = if_else(paste(name, to, sep = "->") %in% resaltar, 1.6, 0.8),
+      desc = desc[name],
+      etiq = case_when(name == "ystar" ~ "y*", name == "wstar" ~ "w*", TRUE ~ name))
+  pal <- c("Tratamiento" = col_dorado, "Resultado (latente)" = col_azul, "Observado" = col_azul_os,
+           "Confusor" = col_gris, "Mediador" = col_gris_cl, "No observado" = "white",
+           "Selección" = "#5B6596", "Exclusión" = "#E8E1C4")
+  txt <- c("Tratamiento" = "black", "Resultado (latente)" = "white", "Observado" = "white",
+           "Confusor" = "white", "Mediador" = "black", "No observado" = "black",
+           "Selección" = "white", "Exclusión" = "black")
+  formas <- c("Condicionado (define la muestra)" = 22, "No condicionado" = 21)
+  g <- ggplot(td, aes(x = x, y = y, xend = xend, yend = yend)) +
+    geom_dag_edges(aes(edge_linetype = tipo_arista, edge_colour = col_arista,
+                       edge_width = ancho_arista)) +
+    geom_dag_point(aes(fill = rol, shape = cond), size = 17, colour = "grey20", stroke = 1) +
+    geom_dag_text(aes(label = etiq, colour = rol), size = 5, fontface = "bold", parse = FALSE) +
+    geom_text(aes(label = desc), nudge_y = nudge, size = 3.8, colour = "grey15", lineheight = 0.9,
+              data = \(d) dplyr::distinct(d, name, .keep_all = TRUE)) +
+    scale_fill_manual(values = pal, name = NULL, drop = TRUE) +
+    scale_colour_manual(values = txt, guide = "none") +
+    scale_shape_manual(values = formas, name = NULL,
+                       guide = if (length(condicionado) > 0) "legend" else "none") +
+    ggraph::scale_edge_linetype_identity() +
+    ggraph::scale_edge_colour_identity() +
+    ggraph::scale_edge_width_identity() +
+    guides(fill = guide_legend(override.aes = list(shape = 21, size = 6))) +
+    coord_cartesian(clip = "off") +
+    theme_dag(base_size = 14) +
+    theme(legend.position = "bottom", legend.box = "vertical")
+  g
+}
+
+# Datos de la clase
+data("mroz")
+df_mroz <- mroz
+```
+
+#### Contenido
+
+**I.** Datos incompletos: censura, truncamiento y selección incidental
+
+**II.** El modelo Tobit: variable latente y por qué falla MCO
+
+**III.** Estimación por máxima verosimilitud
+
+**IV.** Esperanzas condicionales y efectos parciales
+
+**V.** Aplicación: horas trabajadas de mujeres casadas (Mroz, 1987) y su **diagrama causal**
+
+**VI.** Selección muestral: modelo de Heckman
+
+**VII.** Cierre: conclusiones, errores comunes y resumen
+
+::: fuente
+Notación: Wooldridge (2010), *Econometric Analysis of Cross Section and Panel Data*, 2a ed., cap. 17 (Tobit) y cap. 19 (censura y selección muestral). DAGs: Huntington-Klein (2021), *The Effect*, caps. 6–8.
+:::
+
+#### Objetivos de aprendizaje
+
+Al final de la sesión podrás:
+
+1.  Distinguir **censura**, **truncamiento** y **selección incidental**, y explicar por qué MCO falla en cada caso.
+2.  Escribir el modelo **Tobit** con variable latente y su **log-verosimilitud**, y explicar el papel de $\sigma$, $\phi$ y $\Phi$.
+3.  Calcular e interpretar los **efectos parciales** del Tobit sobre $P(y>0)$, $\text{E}(y \mid \mathbf{x}, y>0)$ y $\text{E}(y \mid \mathbf{x})$: paso a paso para una mujer y promediados (**APE/PEA**).
+4.  Estimar el modelo de **Heckman** (dos pasos y MV) y explicar la **razón inversa de Mills** y la **restricción de exclusión**.
+5.  Usar un **diagrama causal (DAG)** para distinguir un problema de forma funcional (censura) de uno de selección (colisionador) y enunciar el supuesto de identificación.
+
+## I. Datos incompletos {.seccion background-color="#303864"}
+
+¿Qué hacemos cuando $y$ tiene **muchos ceros** o sólo la **observamos para una parte** de la población?
+
+#### ¿Qué es una variable censurada? {.smaller}
+
+-   Modelos desarrollados por **James Tobin (1958)**: también llamados **modelos de regresión censurada**.
+
+::: definicion
+**Variable censurada:** variable cuyos valores más allá de cierto límite se registran **en** el límite; sabemos que el valor real está fuera del rango, pero no cuál es.
+:::
+
+**Analogía:** un termómetro que sólo mide de 0 °C a 50 °C.
+
+-   Si hace −5 °C → el termómetro marca 0 °C.
+-   Si hace 60 °C → el termómetro marca 50 °C.
+-   **No sabemos el valor real, sólo que está fuera del rango.**
+
+::: fuente
+Tobin (1958); Wooldridge (2010), cap. 17.
+:::
+
+#### Tipos de censura {.smaller}
+
+-   **Por la izquierda** (*lower censoring*): el valor se acumula en un mínimo (p. ej. 0).
+-   **Por la derecha** (*upper censoring*): el valor se acumula en un máximo (*top-coding*).
+    -   "¿Cuál es su ingreso mensual?" con opción máxima "\$100,000 o más".
+    -   No sabemos si gana \$120,000 o \$200,000.
+-   **En ambos extremos**: el termómetro del ejemplo.
+
+#### Soluciones de esquina: el cero también es una decisión {.smaller}
+
+**Gasto en bienes de lujo.** Algunas personas **no compran** (gasto = \$0) y otras **sí compran** (gasto \> \$0).
+
+¿Por qué el gasto es \$0?
+
+1.  **No quieren comprar** (utilidad baja).
+2.  **No pueden comprar** (restricción presupuestaria).
+3.  **Preferirían no comprar** a esos precios.
+
+::: idea
+**Solución de esquina** (*corner solution*): el cero es un resultado **real y observado** de una optimización con restricción $y \geq 0$, no un error de medición. Wooldridge (2010, cap. 17) usa el Tobit principalmente como modelo para este tipo de respuestas.
+:::
+
+#### Ejemplos en economía {.smaller}
+
+-   **Gasto en categorías específicas:** tabaco (muchos no fuman), alcohol (muchos no beben), educación privada, bienes durables.
+-   **Variables laborales:** horas trabajadas, horas extra, contribuciones voluntarias a retiro, seguro de vida.
+-   **Finanzas del hogar:** donaciones, inversión en activos riesgosos, remesas enviadas.
+
+::: ojo
+**Ojo:** en todos estos casos la pregunta económica suele ser doble: ¿**cuántos** participan (margen extensivo) y **cuánto** consumen quienes participan (margen intensivo)?
+:::
+
+#### Dos parientes de la censura: truncamiento y selección incidental {.smaller}
+
+::: pregunta
+¿Qué es exactamente lo que falta: el **valor** de $y$, la **unidad completa** o $y$ sólo para **algunas** unidades?
+:::
+
+::: definicion
+**Truncamiento** (*truncation*): sólo entran a la base las unidades con $y$ dentro de un rango; de las demás **no vemos ni** $y$ ni $\mathbf{x}$.
+
+**Selección incidental** (*incidental truncation*): vemos a **todas** las unidades y sus $\mathbf{x}$, pero $y$ sólo existe si se cumple **otra** decisión ($s = 1$).
+:::
+
+-   **Censura** (lo que ya vimos): vemos a todas las unidades y sus $\mathbf{x}$; $y$ se acumula **en** un límite.
+-   **Truncamiento:** una encuesta que sólo entrevista a quien trabaja; un registro que sólo incluye a quien gana menos de un umbral.
+-   **Selección incidental:** el salario de una mujer sólo se observa si **decide** trabajar, y esa decisión depende de cosas que también afectan su salario.
+
+::: fuente
+Wooldridge (2010), caps. 17 y 19.
+:::
+
+#### Tres problemas que se parecen (pero no son iguales) {.smaller}
+
+| Problema | ¿Qué observamos? | Ejemplo | Modelo |
+|------------------|------------------|------------------|------------------|
+| **Censura / solución de esquina** | A **todas** las unidades y sus $\mathbf{x}$; $y$ se acumula en un límite | Horas trabajadas: 0 para quien no trabaja | Tobit |
+| **Truncamiento** | Sólo unidades con $y$ dentro de un rango; las demás **no están** en la base | Encuesta que sólo entrevista a quien trabaja | Regresión truncada |
+| **Selección incidental** | A todas las unidades, pero $y$ sólo si se cumple **otra** decisión | Salario: sólo existe si la mujer participa | Heckman (Heckit) |
+
+::: ojo
+**Ojo:** el remedio depende de **qué mecanismo** genera los datos faltantes o acumulados. Antes de elegir el estimador, hay que describir ese mecanismo.
+:::
+
+#### Tres mecanismos en una misma población {.smaller}
+
+```{r}
+#| label: g-mecanismos
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5.2
+
+# Simulación con verdad conocida (la misma población en toda la clase):
+# y* = -4 + 1*x + u, u ~ N(0, 2^2)
+set.seed(2025)
+n_sim <- 400
+sim_tob <- tibble(x = runif(n_sim, 0, 10),
+                  u = rnorm(n_sim, 0, 2),
+                  y_star = -4 + 1 * x + u,
+                  y = pmax(0, y_star),
+                  censurada = y_star <= 0)
+# Selección incidental: otra decisión s = 1[-3 + 0.6 x + v > 0], con Corr(u, v) = 0.8
+sim_tob <- sim_tob |>
+  mutate(v = 0.8 * u / 2 + sqrt(1 - 0.8^2) * rnorm(n_sim),
+         s = (-3 + 0.6 * x + v) > 0)
+
+mec <- bind_rows(
+  sim_tob |> transmute(x, y_graf = y,      usado = TRUE,       panel = "A. Censura: y = max(0, y*)"),
+  sim_tob |> transmute(x, y_graf = y_star, usado = y_star > 0, panel = "B. Truncamiento: sólo y* > 0 entra"),
+  sim_tob |> transmute(x, y_graf = y_star, usado = s,          panel = "C. Selección: y* sólo si s = 1"))
+
+pend_mec <- mec |> filter(usado) |> group_by(panel) |>
+  summarise(a = coef(lm(y_graf ~ x))[1], b = coef(lm(y_graf ~ x))[2], .groups = "drop") |>
+  mutate(etiqueta = paste0(panel, "\npendiente MCO = ", fmt(b, 2)))
+mec <- mec |> left_join(select(pend_mec, panel, etiqueta), by = "panel")
+
+g_mecanismos <- ggplot(mec, aes(x, y_graf)) +
+  geom_point(aes(colour = usado), alpha = 0.7, size = 1.6) +
+  geom_abline(intercept = -4, slope = 1, linetype = "dashed", linewidth = 1.1) +
+  geom_abline(data = pend_mec, aes(intercept = a, slope = b), colour = col_dorado, linewidth = 1.6) +
+  facet_wrap(~ etiqueta) +
+  scale_colour_manual(values = c(`TRUE` = col_azul, `FALSE` = col_gris_cl),
+                      labels = c(`TRUE` = "Dato que llega a MCO", `FALSE` = "Dato perdido (no está o y falta)"),
+                      name = NULL) +
+  labs(title = "Misma población, tres formas de perder información",
+       subtitle = "Negra discontinua: verdad E(y*|x) = −4 + x (pendiente 1). Dorada: MCO con los datos disponibles",
+       x = "x", y = "y* / y") +
+  tema_unam(15)
+g_mecanismos
+```
+
+-   Misma gente y misma verdad (pendiente 1). Lo único que cambia es **qué datos llegan a MCO**: en los tres casos la pendiente estimada (`r fmt(pend_mec$b[1], 2)`, `r fmt(pend_mec$b[2], 2)` y `r fmt(pend_mec$b[3], 2)`) es **menor** que 1.
+
+::: notes
+Señalar que los tres paneles son la MISMA gente (datos simulados, no reales). En A vemos a todas, pero quienes "querrían" un valor negativo aparecen en 0: la nube se dobla en el piso y la recta de MCO se aplana. En B las unidades con y\* ≤ 0 ni siquiera están en la base (no vemos ni su x): con x baja sólo "sobreviven" quienes tuvieron un u muy alto, y por eso la recta también se aplana. En C vemos a todas y sus x, pero y sólo para quienes eligieron s = 1; como esa decisión depende de un no observable v correlacionado con u, con x baja sólo participan quienes tienen v alto y, por tanto, u alto. Pregunta para el grupo: ¿en cuál panel podríamos al menos contar cuántos datos faltan? (En A y en C sí; en B no.)
+:::
+
+#### ¿Por qué falla MCO en cada caso? {.smaller}
+
+| Mecanismo | Lo que usa MCO | ¿Por qué se sesga? | Remedio |
+|------------------|------------------|------------------|------------------|
+| **Censura** | Todas las unidades, con muchos $y = 0$ | $\text{E}(y \mid \mathbf{x})$ **no es lineal**: la "punta" en cero dobla la relación y la recta la aplana | Tobit |
+| **Truncamiento** | Sólo unidades con $y^* > 0$ | Con $x$ bajo sólo entran quienes tienen $u$ alto → en la muestra $\text{E}(u \mid \mathbf{x}) \neq 0$ y **depende de** $\mathbf{x}$ | Regresión truncada |
+| **Selección incidental** | Sólo quienes eligieron $s = 1$ | Si los no observables de $s$ y de $y$ están **correlacionados**, en la muestra $\text{E}(u \mid \mathbf{x}) \neq 0$ y **depende de** $\mathbf{x}$ | Heckman |
+
+::: idea
+**Raíz común:** en los datos que usamos, $\text{E}(y \mid \mathbf{x}) \neq \mathbf{x}\boldsymbol\beta$. En la censura es un problema de **forma funcional** (vemos a todos); en el truncamiento y la selección, de **qué unidades vemos** (la muestra depende de $u$).
+:::
+
+::: notes
+La frase clave: "en la muestra que usamos, el error deja de tener media cero y su media depende de x". Eso es exactamente un problema de variable omitida. En el truncamiento y en la selección, esa variable omitida tendrá nombre propio: la razón inversa de Mills, que veremos en la Parte IV (Tobit) y en la Parte VI (Heckman). En la censura, en cambio, no falta nadie: el problema es que una recta no puede reproducir una media que tiene un "piso" en cero.
+:::
+
+## II. El modelo Tobit {.seccion background-color="#303864"}
+
+Variable latente → variable observada → por qué MCO falla
+
+#### Variable latente $y^*$ y variable observada $y$ {.smaller}
+
+::: pregunta
+¿Cuántas horas **quiere** trabajar una mujer que reporta 0? Quizá "menos que cero": a ese salario preferiría trabajar todavía menos, pero no puede.
+:::
+
+-   $y^*$: "deseo" o "propensión" a gastar, trabajar o donar. **No se observa** y puede ser negativa.
+-   $y$: lo que aparece en los datos; se genera a partir de $y^*$ pero está **censurada en 0**:
+
+$$
+y = \max(0, y^*) =
+\begin{cases}
+0 & \text{si } y^* \leq 0 \\
+y^* & \text{si } y^* > 0
+\end{cases}
+$$
+
+-   Todos los valores negativos de $y^*$ se registran como 0.
+
+#### Intuición gráfica: de $y^*$ a $y$ {.smaller}
+
+```{r}
+#| label: g-latente
+#| echo: false
+#| fig-height: 5.2
+
+# Misma simulación de la Parte I (sim_tob): y* = -4 + 1*x + u, u ~ N(0, 2^2)
+ggplot(sim_tob, aes(x = x)) +
+  geom_hline(yintercept = 0, colour = col_dorado, linewidth = 1.4) +
+  geom_segment(data = filter(sim_tob, censurada),
+               aes(xend = x, y = y_star, yend = 0), colour = col_gris_cl, linetype = "dotted") +
+  geom_point(data = filter(sim_tob, censurada), aes(y = y_star, shape = "y* latente (no observada)"),
+             colour = col_gris, size = 2) +
+  geom_point(aes(y = y, shape = "y observada = max(0, y*)"), colour = col_azul, size = 2, alpha = 0.8) +
+  scale_shape_manual(values = c("y* latente (no observada)" = 1, "y observada = max(0, y*)" = 16), name = NULL) +
+  labs(title = "Los valores negativos de y* se 'apilan' en cero",
+       subtitle = sprintf("Simulación: n = %d, %.0f%% de observaciones censuradas", n_sim, 100 * mean(sim_tob$censurada)),
+       x = "x", y = "y* (latente) / y (observada)") +
+  tema_unam()
+```
+
+#### Distribución de $y$: masa de probabilidad en cero {.smaller}
+
+-   Muchos ceros → **masa de probabilidad en cero**.
+-   Valores positivos → **distribución continua** (parecida a una normal truncada).
+
+```{r}
+#| label: plot_0
+#| echo: false
+#| fig-height: 4.6
+
+ggplot(sim_tob, aes(x = y)) +
+  geom_histogram(bins = 40, fill = col_azul, colour = "white") +
+  annotate("label", x = 0.8, y = sum(sim_tob$y == 0) * 0.92,
+           label = sprintf("%d ceros", sum(sim_tob$y == 0)), hjust = 0,
+           fill = col_dorado, colour = "black", size = 5) +
+  labs(title = "Distribución de la variable observada y",
+       subtitle = "Una 'punta' en cero + una parte continua para y > 0",
+       x = "y", y = "Frecuencia") +
+  tema_unam()
+```
+
+#### Especificación del modelo Tobit (Wooldridge) {.smaller}
+
+$$y^* = \mathbf{x}\boldsymbol{\beta} + u, \qquad u \mid \mathbf{x} \sim \text{Normal}(0, \sigma^2)$$
+
+$$y = \max(0, y^*)$$
+
+Donde:
+
+-   $y^*$: propensión latente a gastar, donar, trabajar, etc.
+-   $\mathbf{x} = (1, x_2, \ldots, x_K)$: vector fila de explicativas (incluye la constante, así que $\beta_1$ es el intercepto).
+-   $\boldsymbol{\beta}$: coeficientes a estimar; $\sigma$: desviación estándar del error.
+-   $u$: error normal, **independiente** de $\mathbf{x}$.
+
+#### Supuestos del Tobit {.smaller}
+
+Para $y^*$ se cumplen los **supuestos clásicos** del modelo lineal:
+
+-   **Linealidad** en $\mathbf{x}\boldsymbol{\beta}$.
+-   **Normalidad** del error.
+-   **Homocedasticidad**: $\text{Var}(u \mid \mathbf{x}) = \sigma^2$.
+
+Esto permite modelar con **un solo** conjunto de parámetros $(\boldsymbol{\beta}, \sigma)$:
+
+-   la probabilidad de $y = 0$, y
+-   la distribución continua de $y$ dado $y > 0$.
+
+::: ojo
+**Ojo:** a diferencia de MCO, en el Tobit la normalidad y la homocedasticidad **no son detalles**: si fallan, el estimador de MV es **inconsistente** (no basta con errores estándar robustos).
+:::
+
+#### Las tres piezas del Tobit: $\phi$, $\Phi$ y $\sigma$ {.smaller}
+
+::: definicion
+$\phi(z)$: **densidad** de una Normal(0, 1) (la altura de la campana). $\quad \Phi(z) = P(Z \leq z)$: **probabilidad acumulada** (el área a la izquierda de $z$).
+:::
+
+```{r}
+#| label: g-phi-Phi
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4
+
+xb0 <- 1; y_obs0 <- 2.5                     # misma media x*beta; una y observada = 2.5
+piezas <- expand_grid(sigma = c(1, 3), ys = seq(-9, 11, length.out = 600)) |>
+  mutate(dens = dnorm((ys - xb0) / sigma) / sigma,
+         panel = paste0("σ = ", sigma, ":  P(y = 0) = Φ(−xβ/σ) = ", fmt(pnorm(-xb0 / sigma), 2)))
+pts <- piezas |> distinct(sigma, panel) |>
+  mutate(ys = y_obs0, dens = dnorm((y_obs0 - xb0) / sigma) / sigma)
+
+ggplot(piezas, aes(ys, dens)) +
+  geom_area(data = filter(piezas, ys <= 0), fill = col_dorado, alpha = 0.85) +
+  geom_line(colour = col_azul, linewidth = 1.3) +
+  geom_vline(xintercept = 0, colour = "grey40") +
+  geom_vline(xintercept = xb0, linetype = "dashed", colour = col_azul) +
+  geom_segment(data = pts, aes(x = ys, xend = ys, y = 0, yend = dens), colour = col_azul_os, linewidth = 1.3) +
+  geom_point(data = pts, colour = col_azul_os, size = 3) +
+  facet_wrap(~ panel) +
+  labs(title = "Misma media xβ = 1, distinta dispersión σ",
+       subtitle = "Área dorada: probabilidad de un cero (usa Φ). Barra oscura: densidad de una y = 2.5 observada (usa φ/σ)",
+       x = "y* (latente)", y = "Densidad de y* dado x") +
+  tema_unam(15)
+```
+
+-   $c = \mathbf{x}\boldsymbol\beta/\sigma$ dice **a cuántas desviaciones estándar** está la media de $y^*$ por encima de 0: con $\sigma = 1$, $c = 1$; con $\sigma = 3$, $c =$ `r fmt(1/3, 2)`.
+-   Con la **misma** $\mathbf{x}\boldsymbol\beta$, más dispersión implica **más ceros**: por eso el Tobit estima $\boldsymbol\beta$ **y** $\sigma$.
+
+::: notes
+Recordar: Φ es un área (una probabilidad) y φ una altura (una densidad). El truco para todo el resto de la clase es leer c = xβ/σ como "a cuántas desviaciones estándar está la media del cero". Con la misma xβ, si σ crece la campana se ensancha, más masa cae a la izquierda del 0 y hay más ceros. En la verosimilitud (Parte III) cada cero aportará un área dorada y cada valor positivo una altura de la campana; y en los efectos parciales (Parte IV) aparecerán exactamente Φ(c) y φ(c). Por eso no se puede interpretar β sin σ.
+:::
+
+#### Densidad latente, truncada y censurada {.smaller}
+
+```{r}
+#| label: g-densidades
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4.2
+
+xb1 <- 1; s1 <- 2; c1 <- xb1 / s1           # ejemplo: x*beta = 1, sigma = 2
+niv_d <- c("1. Latente: y* ~ N(xβ, σ²)", "2. Truncada: y | y > 0", "3. Censurada: y = max(0, y*)")
+grid_d <- tibble(y = seq(-6, 8, length.out = 700))
+dens_df <- bind_rows(
+  grid_d |> mutate(dens = dnorm((y - xb1) / s1) / s1, panel = niv_d[1]),
+  grid_d |> filter(y > 0) |> mutate(dens = dnorm((y - xb1) / s1) / (s1 * pnorm(c1)), panel = niv_d[2]),
+  grid_d |> filter(y > 0) |> mutate(dens = dnorm((y - xb1) / s1) / s1, panel = niv_d[3])) |>
+  mutate(panel = factor(panel, levels = niv_d))
+medias_d <- tibble(panel = factor(niv_d, levels = niv_d),
+                   media = c(xb1, xb1 + s1 * dnorm(c1) / pnorm(c1), pnorm(c1) * xb1 + s1 * dnorm(c1)))
+masa0 <- 1 - pnorm(c1)                      # probabilidad apilada en cero
+punta <- tibble(panel = factor(niv_d[3], levels = niv_d), y = 0, alto = masa0)
+
+ggplot(dens_df, aes(y, dens)) +
+  geom_area(fill = col_azul, alpha = 0.25) +
+  geom_line(colour = col_azul, linewidth = 1.2) +
+  geom_segment(data = punta, aes(x = y, xend = y, y = 0, yend = alto), colour = col_dorado, linewidth = 3) +
+  geom_label(data = punta, aes(x = -5.5, y = alto, label = paste0("masa en 0 = ", fmt(alto, 2), " →")),
+             hjust = 0, size = 4, fill = col_dorado) +
+  geom_vline(data = medias_d, aes(xintercept = media), linetype = "dashed") +
+  geom_label(data = medias_d, aes(x = media, y = 0.36, label = paste0("media = ", fmt(media, 2))),
+             hjust = -0.05, size = 4) +
+  facet_wrap(~ panel) +
+  coord_cartesian(ylim = c(0, 0.4)) +
+  labs(title = "Mismo y*, tres distribuciones (xβ = 1, σ = 2)", x = "y", y = "Densidad") +
+  tema_unam(15)
+```
+
+-   **Truncada:** se **borra** la cola izquierda y lo que queda se **reescala** (se divide entre $\Phi(c)$ para que el área sea 1) → la media sube a `r fmt(medias_d$media[2], 2)`.
+-   **Censurada:** la cola izquierda **no desaparece**: se **apila** en 0 con probabilidad $1 - \Phi(c) =$ `r fmt(masa0, 2)` → media `r fmt(medias_d$media[3], 2)`. Las fórmulas de ambas medias se derivan en la Parte IV.
+
+::: notes
+Esta gráfica es la diferencia entre "no están en la base" (truncamiento) y "están, pero en el límite" (censura). En la truncada las unidades con y\* ≤ 0 no existen para nosotros, así que la densidad que queda se "estira" dividiendo entre Φ(c). En la censurada esas unidades sí están, pero todas con y = 0: su probabilidad se convierte en una punta en cero. Por eso la verosimilitud del Tobit tiene un término de probabilidad (los ceros) y uno de densidad (los positivos), mientras que la de la regresión truncada sólo tiene densidades divididas entre Φ(c). Las medias marcadas son las que derivaremos en la Parte IV: xβ, xβ + σλ(c) y Φ(c)xβ + σφ(c).
+:::
+
+#### ¿Y si estimamos por MCO? {.smaller}
+
+Ignorar la censura $y = \max(0, y^*)$ y tratar $y$ como continua tiene consecuencias:
+
+1.  Estimaciones **sesgadas** de $\boldsymbol{\beta}$ (con todas las observaciones o sólo con $y > 0$).
+2.  Predicciones que pueden ser **negativas**.
+3.  **Heterocedasticidad** que no se trata.
+4.  Subestimación de los efectos sobre la variable latente.
+
+La razón: $\text{E}(y \mid \mathbf{x})$ **no es lineal** en $\mathbf{x}$, y $\text{E}(y \mid \mathbf{x}, y > 0)$ tampoco.
+
+#### MCO vs Tobit en una nube con masa en cero {.smaller}
+
+```{r}
+#| label: g-nube
+#| echo: false
+#| fig-height: 5.4
+
+ols_todos <- lm(y ~ x, data = sim_tob)
+ols_pos   <- lm(y ~ x, data = filter(sim_tob, y > 0))
+tob_sim   <- censReg(y ~ x, left = 0, data = sim_tob)
+b_sim <- coef(tob_sim); s_sim <- exp(b_sim["logSigma"])
+
+rejilla <- tibble(x = seq(0, 10, length.out = 200)) |>
+  mutate(xb = b_sim[1] + b_sim[2] * x, c = xb / s_sim,
+         `Tobit: E(y|x)`     = pnorm(c) * xb + s_sim * dnorm(c),
+         `MCO (todas)`       = predict(ols_todos, newdata = tibble(x)),
+         `MCO (sólo y > 0)`  = predict(ols_pos, newdata = tibble(x)),
+         `Verdad: E(y*|x)`   = -4 + x) |>
+  pivot_longer(-c(x, xb, c), names_to = "curva", values_to = "valor")
+
+ggplot(sim_tob, aes(x, y)) +
+  geom_point(colour = col_gris, alpha = 0.45) +
+  geom_line(data = rejilla, aes(y = valor, colour = curva, linetype = curva), linewidth = 1.4) +
+  scale_colour_manual(values = c("Tobit: E(y|x)" = col_azul, "MCO (todas)" = col_gris,
+                                 "MCO (sólo y > 0)" = col_dorado, "Verdad: E(y*|x)" = "black"), name = NULL) +
+  scale_linetype_manual(values = c("Tobit: E(y|x)" = "solid", "MCO (todas)" = "solid",
+                                   "MCO (sólo y > 0)" = "solid", "Verdad: E(y*|x)" = "dashed"), name = NULL) +
+  labs(title = "Las rectas de MCO 'aplanan' la relación; el Tobit recupera la curva E(y|x)",
+       subtitle = sprintf("Pendiente verdadera = 1 | MCO todas = %.2f | MCO y>0 = %.2f | Tobit = %.2f",
+                          coef(ols_todos)[2], coef(ols_pos)[2], b_sim[2]),
+       x = "x", y = "y") +
+  tema_unam(15)
+```
+
+#### Sesgo de MCO: simulación de Monte Carlo {.smaller}
+
+```{r}
+#| label: g-montecarlo-tobit
+#| echo: false
+#| fig-height: 4.6
+
+# 500 muestras de n = 500 con beta verdadero = 1 (AER::tobit, más rápido que censReg para simular)
+set.seed(2025)
+mc_tobit <- map_dfr(1:500, \(r) {
+  x <- rnorm(500); y_star <- -0.5 + 1 * x + rnorm(500); y <- pmax(0, y_star)
+  tibble(`MCO (todas)`      = coef(lm(y ~ x))[2],
+         `MCO (sólo y > 0)` = coef(lm(y[y > 0] ~ x[y > 0]))[2],
+         `Tobit (MV)`       = coef(tobit(y ~ x, left = 0))[2])
+}) |> pivot_longer(everything(), names_to = "estimador", values_to = "beta_hat")
+
+medias_mc <- mc_tobit |> group_by(estimador) |> summarise(media = mean(beta_hat))
+
+ggplot(mc_tobit, aes(beta_hat, fill = estimador)) +
+  geom_density(alpha = 0.75, colour = NA) +
+  geom_vline(xintercept = 1, linetype = "dashed", linewidth = 1) +
+  annotate("text", x = 1.02, y = Inf, label = "β verdadero = 1", vjust = 1.5, hjust = 0, size = 5) +
+  scale_fill_manual(values = c("MCO (todas)" = col_gris, "MCO (sólo y > 0)" = col_dorado,
+                               "Tobit (MV)" = col_azul), name = NULL) +
+  labs(title = "Distribución de la pendiente estimada en 500 muestras simuladas",
+       x = expression(hat(beta)), y = "Densidad") +
+  tema_unam()
+```
+
+-   Media de $\hat\beta$: MCO todas = `r sprintf("%.2f", medias_mc$media[medias_mc$estimador == "MCO (todas)"])`, MCO $y>0$ = `r sprintf("%.2f", medias_mc$media[medias_mc$estimador == "MCO (sólo y > 0)"])`, Tobit = `r sprintf("%.2f", medias_mc$media[medias_mc$estimador == "Tobit (MV)"])`. El sesgo de MCO **no desaparece** con más datos.
+
+## III. Estimación por máxima verosimilitud {.seccion background-color="#303864"}
+
+Dos tipos de observaciones, una sola función de verosimilitud
+
+#### La idea de la estimación {.smaller}
+
+-   El Tobit se estima por **máxima verosimilitud (MV)**.
+-   Necesitamos la probabilidad (o densidad) de observar cada $y_i$ dados los $\mathbf{x}_i$.
+-   Hay **dos tipos de observaciones**:
+    -   **Censuradas** en cero: $y_i = 0$ → aportan una **probabilidad**.
+    -   **Positivas** (no censuradas): $y_i > 0$ → aportan una **densidad**.
+
+#### Observaciones con $y_i = 0$ {.smaller}
+
+La probabilidad de observar un cero:
+
+$$P(y_i = 0 \mid \mathbf{x}_i) = P(y_i^* \leq 0 \mid \mathbf{x}_i) = P(u_i \leq -\mathbf{x}_i\boldsymbol{\beta}) = P\left(\frac{u_i}{\sigma} \leq -\frac{\mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right)= \Phi\left(-\frac{\mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right) = 1 - \Phi\left(\frac{\mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right)$$
+
+-   Es el **área dorada** de la gráfica de $\phi$, $\Phi$ y $\sigma$: la probabilidad de que $y_i^*$ caiga a la izquierda de 0.
+-   **Estandarizamos** ($u_i/\sigma \sim \text{Normal}(0,1)$) porque $\Phi$ es la acumulada de una normal **estándar**.
+-   La última igualdad usa la simetría de la normal: $\Phi(-c) = 1 - \Phi(c)$.
+
+#### Observaciones con $y_i > 0$ {.smaller}
+
+-   Aquí se observa directamente $y_i = y_i^*$, sin censura.
+-   Como $y_i^* \mid \mathbf{x}_i \sim \text{Normal}(\mathbf{x}_i\boldsymbol{\beta}, \sigma^2)$, la densidad es:
+
+$$f(y_i \mid \mathbf{x}_i) = \frac{1}{\sigma}\,\phi\left(\frac{y_i - \mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right)$$
+
+-   El factor $1/\sigma$ aparece por el cambio de variable al estandarizar.
+
+#### Paso 1. Contribución de cada observación {.smaller}
+
+$$
+\ell_i(\boldsymbol{\beta}, \sigma) =
+\begin{cases}
+\frac{1}{\sigma} \, \phi\left( \frac{y_i - \mathbf{x}_i \boldsymbol{\beta}}{\sigma} \right), & \text{si } y_i > 0 \\[4pt]
+1 - \Phi\left( \frac{\mathbf{x}_i \boldsymbol{\beta}}{\sigma} \right), & \text{si } y_i = 0
+\end{cases}
+$$
+
+::: idea
+**¿Por qué** $\phi$ si $y_i > 0$? Observamos un valor continuo concreto: usamos la **densidad**.
+
+**¿Por qué** $\Phi$ si $y_i = 0$? No vemos $y_i^*$, sólo sabemos que $y_i^* \leq 0$: usamos la **probabilidad total** de la región censurada, $P(y_i^* \leq 0 \mid \mathbf{x}_i)$.
+:::
+
+-   La verosimilitud depende explícitamente de $\sigma$: la dispersión del error define tanto la densidad (no censuradas) como la probabilidad (censuradas).
+
+::: notes
+Volver a la gráfica de las tres piezas: una mujer con 0 horas aporta el área dorada (la probabilidad de que su y\* sea negativa); una mujer con 1,500 horas aporta la altura de la campana en 1,500. MV busca los valores de β y σ que hacen "lo más probable posible" este conjunto de áreas y alturas. Si σ es muy chica, las mujeres con 0 horas y xβ alto serían casi imposibles; si σ es muy grande, la campana se aplana y todas las alturas bajan. El máximo equilibra ambas cosas.
+:::
+
+#### Paso 2. Log-verosimilitud {.smaller}
+
+Con la función indicadora $1[\cdot]$ (Wooldridge, 2010, cap. 17):
+
+$$\log \ell_i(\boldsymbol{\beta}, \sigma) = 1[y_i = 0]\,\log\left[1 - \Phi\left(\frac{\mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right)\right] + 1[y_i > 0]\,\log\left[\frac{1}{\sigma}\,\phi\left(\frac{y_i - \mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right)\right]$$
+
+Sumando sobre la muestra:
+
+$$\mathcal{L}(\boldsymbol{\beta}, \sigma) = \sum_{y_i = 0} \log\left[1 - \Phi\left(\frac{\mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right)\right] + \sum_{y_i > 0} \log\left[\frac{1}{\sigma}\,\phi\left(\frac{y_i - \mathbf{x}_i\boldsymbol{\beta}}{\sigma}\right)\right]$$
+
+-   Primera suma: parte "probit" (¿participa o no?). Segunda suma: parte "regresión normal" (¿cuánto?).
+
+#### Paso 3. Maximización {.smaller}
+
+$$\underset{\boldsymbol{\beta},\ \sigma > 0}{\max} \ \mathcal{L}(\boldsymbol{\beta}, \sigma)$$
+
+-   No hay solución cerrada: se usan **algoritmos numéricos** (Newton-Raphson, BFGS).
+-   `censReg` (paquete `censReg`) y `AER::tobit` lo hacen por nosotros.
+-   Para garantizar $\sigma > 0$, el software suele estimar $\log\sigma$ (por eso `censReg` reporta `logSigma`).
+
+## IV. Esperanzas condicionales y efectos parciales {.seccion background-color="#303864"}
+
+¿Qué significa $\beta_j$? Depende de **qué** esperanza nos interese
+
+#### Tres esperanzas distintas {.smaller}
+
+::: pregunta
+Si sube la educación, ¿qué horas suben: las **deseadas**, las de **quienes ya trabajan** o las **promedio de todas**?
+:::
+
+::: definicion
+**Razón inversa de Mills** (*inverse Mills ratio*): $\lambda(c) = \phi(c)/\Phi(c)$, con $c = \mathbf{x}\boldsymbol\beta/\sigma$. Es la media de una normal estándar **truncada** a la derecha de $-c$: cuánto sube la media (en unidades de $\sigma$) al quedarnos sólo con $y^* > 0$.
+:::
+
+1.  **Variable latente:** $\text{E}(y^* \mid \mathbf{x}) = \mathbf{x}\boldsymbol{\beta}$.
+2.  **Condicional a participar:** $\text{E}(y \mid \mathbf{x}, y > 0) = \mathbf{x}\boldsymbol{\beta} + \sigma\,\lambda\!\left(\mathbf{x}\boldsymbol{\beta}/\sigma\right)$.
+3.  **Incondicional (toda la población):** $\text{E}(y \mid \mathbf{x}) = \Phi\!\left(\mathbf{x}\boldsymbol{\beta}/\sigma\right)\mathbf{x}\boldsymbol{\beta} + \sigma\,\phi\!\left(\mathbf{x}\boldsymbol{\beta}/\sigma\right)$.
+
+::: ojo
+**Ojo:** el coeficiente $\beta_j$ sólo es el efecto parcial sobre (1). Si la pregunta es sobre horas **observadas**, hay que ir a (2) o (3).
+:::
+
+::: notes
+Son tres preguntas distintas sobre la misma persona: (1) ¿cuánto más querría trabajar? (horas deseadas, latentes); (2) ¿cuánto más trabajan las que ya trabajan? (margen intensivo); (3) ¿cuánto más trabajan en promedio todas, contando a las que entran al mercado? En política pública casi siempre interesa (3). Las medias de las densidades truncada y censurada de la Parte II eran justamente (2) y (3).
+:::
+
+#### Derivación de $\text{E}(y \mid \mathbf{x}, y > 0)$ {.smaller}
+
+$$\text{E}(y \mid \mathbf{x}, y > 0) = \mathbf{x}\boldsymbol{\beta} + \text{E}(u \mid u > -\mathbf{x}\boldsymbol{\beta})$$
+
+-   Para $z \sim \text{Normal}(0,1)$: $\text{E}(z \mid z > -c) = \phi(c)/\Phi(c) = \lambda(c)$.
+-   Con $u = \sigma z$ y $c = \mathbf{x}\boldsymbol{\beta}/\sigma$:
+
+$$\text{E}(u \mid u > -\mathbf{x}\boldsymbol{\beta}) = \sigma\,\lambda\!\left(\frac{\mathbf{x}\boldsymbol{\beta}}{\sigma}\right) \quad \Rightarrow \quad \text{E}(y \mid \mathbf{x}, y > 0) = \mathbf{x}\boldsymbol{\beta} + \sigma\,\lambda\!\left(\frac{\mathbf{x}\boldsymbol{\beta}}{\sigma}\right)$$
+
+-   Y como $\text{E}(y \mid \mathbf{x}) = P(y > 0 \mid \mathbf{x}) \cdot \text{E}(y \mid \mathbf{x}, y > 0)$ con $P(y>0 \mid \mathbf{x}) = \Phi(\mathbf{x}\boldsymbol{\beta}/\sigma)$:
+
+$$\text{E}(y \mid \mathbf{x}) = \Phi\!\left(\frac{\mathbf{x}\boldsymbol{\beta}}{\sigma}\right)\mathbf{x}\boldsymbol{\beta} + \sigma\,\phi\!\left(\frac{\mathbf{x}\boldsymbol{\beta}}{\sigma}\right)$$
+
+#### La razón inversa de Mills $\lambda(c)$ {.smaller}
+
+```{r}
+#| label: g-mills
+#| echo: false
+#| fig-height: 4.6
+
+mills <- tibble(c = seq(-3, 3, length.out = 300), lambda = dnorm(c) / pnorm(c))
+
+ggplot(mills, aes(c, lambda)) +
+  geom_line(colour = col_azul, linewidth = 1.6) +
+  geom_line(aes(y = -c), colour = col_gris, linetype = "dashed", data = filter(mills, c < -0.5)) +
+  annotate("text", x = -1.0, y = 2.9, label = "λ(c) ≈ −c cuando c → −∞\n(casi todos censurados)", colour = "grey30", size = 4.5) +
+  annotate("text", x = 2, y = 0.6, label = "λ(c) → 0\n(casi nadie censurado)", colour = col_azul, size = 4.5) +
+  labs(title = "λ(c) = φ(c) / Φ(c): corrección por 'quedarse sólo con la cola superior'",
+       x = "c = xβ / σ", y = "λ(c)") +
+  tema_unam()
+```
+
+-   $\lambda(c) > 0$ y **decrece** en $c$: mientras más probable es participar, menor es la corrección.
+-   Es la misma función que usaremos en el modelo de **Heckman**.
+
+#### Efectos parciales en el Tobit (Wooldridge) {.smaller}
+
+| Esperanza de interés | Efecto parcial de $x_j$ (continua) |
+|------------------------------------|------------------------------------|
+| Latente $\text{E}(y^* \mid \mathbf{x})$ | $\beta_j$ |
+| Probabilidad de participar $P(y > 0 \mid \mathbf{x})$ | $\phi(\mathbf{x}\boldsymbol{\beta}/\sigma)\,\beta_j/\sigma$ |
+| Condicional $\text{E}(y \mid \mathbf{x}, y > 0)$ | $\beta_j\left\{1 - \lambda(\mathbf{x}\boldsymbol{\beta}/\sigma)\left[\mathbf{x}\boldsymbol{\beta}/\sigma + \lambda(\mathbf{x}\boldsymbol{\beta}/\sigma)\right]\right\}$ |
+| Incondicional $\text{E}(y \mid \mathbf{x})$ | $\Phi(\mathbf{x}\boldsymbol{\beta}/\sigma)\,\beta_j$ |
+
+-   Todos tienen el **mismo signo** que $\beta_j$, pero menor magnitud (el de la probabilidad está en otras unidades: se divide entre $\sigma$).
+-   Los factores de ajuste dependen de $\mathbf{x}$: hay que **evaluarlos** (en la media o promediando sobre la muestra).
+
+#### Factores de escala: ¿cuánto se "encoge" $\beta_j$? {.smaller}
+
+```{r}
+#| label: g-factores
+#| echo: false
+#| fig-height: 4.8
+
+factores <- tibble(c = seq(-3, 3, length.out = 300)) |>
+  mutate(lam = dnorm(c) / pnorm(c),
+         `Latente: 1` = 1,
+         `Incondicional: Φ(c)` = pnorm(c),
+         `Condicional: 1 − λ(c)[c + λ(c)]` = 1 - lam * (c + lam)) |>
+  pivot_longer(-c(c, lam), names_to = "efecto", values_to = "factor")
+
+ggplot(factores, aes(c, factor, colour = efecto)) +
+  geom_line(linewidth = 1.5) +
+  scale_colour_manual(values = c("Latente: 1" = "black", "Incondicional: Φ(c)" = col_azul,
+                                 "Condicional: 1 − λ(c)[c + λ(c)]" = col_dorado), name = NULL) +
+  labs(title = "Efecto parcial = β × factor de escala",
+       subtitle = "Con poca censura (c grande) los tres efectos convergen a β",
+       x = "c = xβ / σ", y = "Factor de escala") +
+  tema_unam()
+```
+
+-   Si $\Phi(\mathbf{x}\boldsymbol{\beta}/\sigma) \approx 1$: prácticamente no hay censura y el Tobit se parece a MCO.
+-   Si $\Phi(\mathbf{x}\boldsymbol{\beta}/\sigma) < 1$: el efecto sobre $y$ observada es **menor** que $\beta_j$ porque parte de la población se queda en la esquina.
+
+#### Descomposición de McDonald y Moffitt (1980) {.smaller}
+
+Partiendo de $\text{E}(y \mid \mathbf{x}) = P(y > 0 \mid \mathbf{x}) \cdot \text{E}(y \mid \mathbf{x}, y > 0)$ y derivando:
+
+$$\frac{\partial \text{E}(y \mid \mathbf{x})}{\partial x_j} = \underbrace{\frac{\partial P(y > 0 \mid \mathbf{x})}{\partial x_j}\,\text{E}(y \mid \mathbf{x}, y > 0)}_{\text{margen extensivo: más personas participan}} + \underbrace{P(y > 0 \mid \mathbf{x})\,\frac{\partial \text{E}(y \mid \mathbf{x}, y > 0)}{\partial x_j}}_{\text{margen intensivo: quienes participan hacen más}}$$
+
+::: idea
+**Intuición:** si aumenta la educación, las horas promedio suben porque (a) más mujeres entran al mercado laboral y (b) las que ya trabajan, trabajan más horas. El Tobit impone que ambos márgenes se muevan en la **misma dirección** que $\beta_j$.
+:::
+
+::: fuente
+McDonald y Moffitt (1980); Wooldridge (2010), cap. 17.
+:::
+
+::: notes
+Es la regla del producto aplicada a "promedio = proporción que trabaja × horas de quienes trabajan". El primer término cuenta a las mujeres que entran al mercado y aportan, cada una, las horas promedio de quien trabaja; el segundo, a las que ya estaban y trabajan un poco más. La restricción del Tobit es que un mismo β gobierna ambos márgenes: no puede pasar que una variable aumente la participación y reduzca las horas de quienes trabajan. Si la teoría sugiere eso, conviene un modelo de dos partes (Cragg, 1971).
+:::
+
+## V. Aplicación: horas trabajadas de mujeres casadas {.seccion background-color="#303864"}
+
+Datos de Mroz (1987) · pregunta causal · DAG · Tobit
+
+#### Ejemplo aplicado: la pregunta {.smaller}
+
+-   Datos: *T.A. Mroz (1987), "The Sensitivity of an Empirical Model of Married Women's Hours of Work to Economic and Statistical Assumptions"*, *Econometrica*.
+-   En la clase de respuesta binaria estimamos la probabilidad de que una mujer trabaje fuera del hogar:
+
+$$\small inlf_i = \beta_0 + \beta_1 age_i + \beta_2 educ_i + \beta_3 exper_i + \beta_4 exper_i^2 + \beta_5 nwifeinc_i + \beta_6 kidslt6_i + \beta_7 kidsge6_i + u_i \qquad (M.2)$$
+
+-   Ahora usamos una variable dependiente **censurada**: **horas de trabajo anuales (`hours`)**:
+
+$$\small hours_i = \beta_0 + \beta_1 age_i + \beta_2 educ_i + \beta_3 exper_i + \beta_4 exper_i^2 + \beta_5 nwifeinc_i + \beta_6 kidslt6_i + \beta_7 kidsge6_i + u_i \qquad (M.3)$$
+
+#### Descripción de variables {.smaller}
+
+Donde:
+
+-   $hours_i$: horas trabajadas en 1975 (0 si no trabajó) → variable **censurada en 0**
+-   $inlf_i$: 1 si trabajó fuera del hogar ($hours_i > 0$), 0 si no
+-   $wage_i$: salario por hora (dólares); **sólo existe si** $inlf_i = 1$ → selección incidental (Parte VI)
+-   $age$, $educ$: edad y años de educación completados
+-   $exper$ y $exper^2$: años de experiencia laboral (y su cuadrado)
+-   $nwifeinc_i$: ingreso del hogar **no** generado por la esposa (miles de dólares anuales)
+-   $kidslt6_i$, $kidsge6_i$: número de hijos menores de 6 años y de 6 a 18 años
+
+#### Antes del DAG: confusor, mediador y colisionador {.smaller}
+
+::: definicion
+**DAG:** nodos = variables; flechas = "causa a". **Camino:** ruta entre dos variables siguiendo flechas en cualquier dirección. **Puerta trasera:** camino que empieza con una flecha que **apunta hacia** el tratamiento (explicación alternativa). **Controlar** por una variable = comparar personas con el **mismo valor** de ella (incluirla como regresor).
+:::
+
+| Papel | Forma | Ejemplo en esta clase | Si controlo por la variable... |
+|------------------|------------------|------------------|------------------|
+| **Confusor** | $A \leftarrow C \rightarrow B$ | `educ` causa tener hijos pequeños (`kidslt6`) **y** las horas deseadas | **cierra** la puerta trasera → **sí** controlar |
+| **Mediador** | $A \rightarrow M \rightarrow B$ | `kidslt6` → `exper` → horas: tener hijos pequeños reduce la experiencia acumulada, y ésta reduce las horas | **bloquea** parte del efecto total → **no** controlar si buscamos el efecto total |
+| **Colisionador** | $A \rightarrow C \leftarrow B$ | El salario (o participar) depende de la educación **y** de las preferencias $U$ (Parte VI) | **abre** un camino que estaba cerrado → **no** controlar ni seleccionar la muestra por $C$ |
+
+::: fuente
+Huntington-Klein (2021), caps. 6–8 (colisionadores: sec. 8.5). Los confusores y el mediador aparecen en el siguiente DAG; el colisionador, en la Parte VI.
+:::
+
+#### Pregunta causal: ¿los hijos pequeños reducen las horas trabajadas? {.smaller}
+
+```{r}
+#| label: g-dag-tobit
+#| echo: false
+#| fig-height: 5.3
+
+dag_tobit <- dagify(
+  ystar ~ D + Ed + Ing + U + Exp,
+  y ~ ystar,
+  D ~ Ed + Ing + U,
+  Ing ~ Ed,
+  Exp ~ D,
+  exposure = "D", outcome = "ystar", latent = "U",
+  coords = list(x = c(D = 0, ystar = 4, y = 6, Ed = 1, Ing = 3, U = 2, Exp = 2),
+                y = c(D = 0, ystar = 0, y = 0, Ed = 1.6, Ing = 1.6, U = -1.6, Exp = -0.75)))
+
+dibuja_dag(dag_tobit,
+  roles = c(D = "Tratamiento", ystar = "Resultado (latente)", y = "Observado", Ed = "Confusor",
+            Ing = "Confusor", U = "No observado", Exp = "Mediador"),
+  desc = c(D = "kidslt6", ystar = "horas deseadas", y = "horas observadas\ny = max(0, y*)",
+           Ed = "educ, age", Ing = "nwifeinc", U = "preferencias\ntrabajo/familia", Exp = "exper"),
+  latentes = "U", nudge = -0.42)
+```
+
+[Convenciones de Huntington-Klein (2021, caps. 6–8): flechas = efectos causales; nodo blanco con flechas punteadas = variable no observada.]{.nota-pie}
+
+#### Lectura del DAG: caminos y supuesto de identificación {.smaller}
+
+-   **Caminos de puerta trasera** (*back doors*) de $D \to y^*$: $D \leftarrow Ed \to y^*$, $D \leftarrow Ing \to y^*$ → se **cierran** controlando por `educ`, `age`, `nwifeinc`.
+-   $D \leftarrow U \to y^*$ **sigue abierto**: las preferencias no se observan.
+-   `exper` es en parte un **mediador** ($D \to Exp \to y^*$): controlar por él cierra parte del efecto total.
+-   La censura $y = \max(0, y^*)$ **no es selección**: vemos a las `r nrow(mroz)` mujeres y sus $\mathbf{x}$. El Tobit resuelve un problema de **forma funcional**, no de confusión.
+
+::: ojo
+**Supuesto de identificación:** $u \mid \mathbf{x} \sim \text{Normal}(0,\sigma^2)$ implica que **no hay confusores omitidos** ($u$ independiente de `kidslt6`). Si $U$ existe, $\hat\beta_{kidslt6}$ es una **asociación condicional**, no un efecto causal.
+:::
+
+#### ¿Qué controlar? Que lo decida el DAG (R) {.smaller}
+
+```{r}
+#| label: dag_tobit_ajuste
+#| echo: true
+
+# Nodos: D = kidslt6, Ed = educ/age, Ing = nwifeinc, Exp = exper, U = preferencias (latente)
+# ¿Existe un conjunto de controles observados que cierre todas las puertas traseras?
+conj_tobit <- adjustmentSets(dag_tobit, exposure = "D", outcome = "ystar")
+if (length(conj_tobit) == 0) cat("Ninguno: con U no observada el efecto NO está identificado\n")
+
+# Si U no afectara a D ni a y* (supuesto fuerte), bastaría con Ed e Ing:
+dag_tobit_sinU <- dagitty(gsub("U -> D\n|U -> ystar\n", "", as.character(dag_tobit)))
+adjustmentSets(dag_tobit_sinU, exposure = "D", outcome = "ystar")
+
+# Caminos que siguen abiertos si controlamos como en (M.3): educ, age, nwifeinc y exper
+paths(dag_tobit, "D", "ystar", Z = c("Ed", "Ing", "Exp")) |> as_tibble() |> filter(open)
+```
+
+-   Con los controles de (M.3) quedan abiertos el efecto directo $D \to y^*$ y la puerta trasera $D \leftarrow U \to y^*$; el canal $D \to Exp \to y^*$ queda **cerrado** por controlar `exper`.
+
+#### Datos {.smaller}
+
+-   En R, `MROZ.RAW` está en la librería **wooldridge**: <https://justinmshea.github.io/wooldridge/reference/mroz.html>
+
+```{r}
+#| label: data
+#| echo: true
+#| eval: false
+
+#Librerias
+if (!require(pacman, quietly = TRUE)) {install.packages('pacman')}
+library(pacman)
+p_load('wooldridge', 'tidyverse', 'modelsummary', 'skimr', 'dplyr', 'gtsummary')
+
+#Cargamos datos
+data("mroz")
+#Descripción
+skim(mroz)
+```
+
+```{r}
+#| label: data-desc
+#| echo: false
+
+mroz |>
+  dplyr::select(hours, inlf, wage, age, educ, exper, nwifeinc, kidslt6, kidsge6) |>
+  pivot_longer(everything(), names_to = "Variable") |>
+  group_by(Variable) |>
+  summarise(N = sum(!is.na(value)), Media = mean(value, na.rm = TRUE), `Desv. est.` = sd(value, na.rm = TRUE),
+            Mín = min(value, na.rm = TRUE), Máx = max(value, na.rm = TRUE)) |>
+  kable(digits = 2)
+```
+
+#### ¿Cómo se distribuyen las horas trabajadas? {.smaller}
+
+-   De las `r nrow(mroz)` mujeres, `r sum(mroz$hours == 0)` reportan **0 horas** (`r round(100 * mean(mroz$hours == 0), 1)`%).
+-   Para quienes trabajan, el rango va de `r min(mroz$hours[mroz$hours > 0])` a `r format(max(mroz$hours), big.mark = ",")` horas anuales.
+
+```{r}
+#| label: plot_1
+#| echo: false
+#| fig-height: 4.3
+
+ggplot(df_mroz, aes(x = hours)) +
+  geom_histogram(bins = 40, fill = col_azul, colour = "white") +
+  annotate("label", x = 250, y = sum(df_mroz$hours == 0) * 0.9, hjust = 0,
+           label = sprintf("%d mujeres con 0 horas:\nsolución de esquina", sum(df_mroz$hours == 0)),
+           fill = col_dorado, size = 4.5) +
+  labs(title = "Distribución de las horas anuales de trabajo",
+       x = "Horas", y = "Frecuencia") +
+  tema_unam()
+```
+
+#### Estimación del Tobit en R: `censReg` {.smaller}
+
+```{r}
+#| label: tobit1
+#| echo: true
+
+p_load("censReg")
+#Planteamiento de la estimación con censReg
+modelo_tobit <- censReg(hours ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6, #especificación
+                        left = 0,     #Censura por la izquierda en este caso
+                        data = mroz)  #data set
+summary(modelo_tobit)
+```
+
+#### ¿Cómo leer `logSigma`? {.smaller}
+
+-   El Tobit modela $y^* = \mathbf{x}\boldsymbol{\beta} + u$ con $u \sim \text{Normal}(0, \sigma^2)$; `censReg` estima $\log\sigma$.
+-   Aquí $\hat\sigma = \exp(\widehat{\log\sigma}) =$ `r round(exp(coef(modelo_tobit)["logSigma"]), 1)` horas: incluso controlando por edad, educación, experiencia e hijos, quedan **diferencias grandes** en horas deseadas.
+-   $\hat\sigma$ es indispensable: entra en $P(y>0 \mid \mathbf{x})$, en $\lambda(\cdot)$ y en todos los efectos parciales.
+
+::: ojo
+**Ojo:** la prueba $t$ de `logSigma` contrasta $H_0: \log\sigma = 0$, es decir $\sigma = 1$ hora, que **no tiene interés económico**. Su "significancia" no valida el Tobit; lo que lo justifica es la masa en cero y los supuestos de normalidad y homocedasticidad.
+:::
+
+#### Comparación de coeficientes: MCO vs Tobit {.smaller}
+
+```{r}
+#| label: tobit_outcomes
+#| echo: false
+
+p_load(AER, censReg, stargazer)
+# Modelos MCO: todas las observaciones y sólo hours > 0
+modelo_ols <- lm(hours ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6, data = df_mroz)
+modelo_ols_pos <- lm(hours ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6,
+                     data = subset(df_mroz, hours > 0))
+
+# Tabla comparativa
+stargazer(modelo_ols, modelo_ols_pos, modelo_tobit,
+          type = "text",
+          title = "Comparación MCO vs Tobit (variable dependiente: hours)",
+          column.labels = c("MCO todas", "MCO hours>0", "Tobit"),
+          digits = 3, keep.stat = c("n"))
+```
+
+-   Los coeficientes Tobit son más grandes porque miden efectos sobre $y^*$, **no** sobre las horas observadas.
+-   MCO sólo con `hours > 0` (muestra truncada) incluso **cambia el signo** de `educ`: `r round(coef(modelo_ols_pos)["educ"], 1)` vs `r round(coef(modelo_ols)["educ"], 1)` con todas.
+
+#### Ingredientes en R: $\hat{\boldsymbol\beta}$, $\hat\sigma$ y el índice de cada mujer {.smaller}
+
+```{r}
+#| label: tobit_ingredientes
+#| echo: true
+
+# Matriz X (con la constante), coeficientes y sigma del Tobit
+X <- model.matrix(~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6, data = df_mroz)
+beta <- coef(modelo_tobit)
+beta_excluding_last <- beta[-length(beta)]           # quita logSigma
+sigma <- exp(coef(modelo_tobit)['logSigma'])          # sigma = exp(logSigma)
+pend <- beta_excluding_last[-1]                       # sólo pendientes (sin intercepto)
+c_i  <- as.vector(X %*% beta_excluding_last) / sigma  # índice estandarizado de cada mujer
+summary(pnorm(c_i))                                   # P(y > 0 | x_i) estimada de cada mujer
+```
+
+-   $c_i = \mathbf{x}_i\hat{\boldsymbol\beta}/\hat\sigma$: a cuántas desviaciones estándar está la $y^*$ esperada de la mujer $i$ por encima de 0.
+-   $\Phi(c_i)$ es su probabilidad estimada de trabajar: va de `r fmt(min(pnorm(c_i)), 2)` a `r fmt(max(pnorm(c_i)), 2)` en la muestra.
+
+#### Las tres esperanzas en `mroz`: horas y educación {.smaller}
+
+```{r}
+#| label: g-esperanzas-mroz
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4.6
+
+# Resto de variables en su media (exper^2 evaluado en el cuadrado de la media de exper)
+x_ref <- colMeans(X); x_ref["I(exper^2)"] <- x_ref["exper"]^2
+s_tob <- unname(sigma); b_educ <- unname(pend["educ"])
+xb_sin_educ <- sum(x_ref[names(x_ref) != "educ"] * beta_excluding_last[names(x_ref) != "educ"])
+esper_educ <- tibble(educ = seq(5, 17, by = 0.1)) |>
+  mutate(xb = xb_sin_educ + b_educ * educ, c = xb / s_tob,
+         `Latente E(y*|x) = xβ` = xb,
+         `Condicional E(y|x, y > 0)` = xb + s_tob * dnorm(c) / pnorm(c),
+         `Incondicional E(y|x)` = pnorm(c) * xb + s_tob * dnorm(c),
+         prob = pnorm(c))
+
+# Pendientes en la educación media
+c_ref <- sum(x_ref * beta_excluding_last) / s_tob; lam_ref <- dnorm(c_ref) / pnorm(c_ref)
+ef_ref <- c(latente = b_educ, condicional = b_educ * (1 - lam_ref * (c_ref + lam_ref)),
+            incondicional = pnorm(c_ref) * b_educ, prob = dnorm(c_ref) * b_educ / s_tob)
+
+g_e1 <- esper_educ |>
+  pivot_longer(c(`Latente E(y*|x) = xβ`, `Condicional E(y|x, y > 0)`, `Incondicional E(y|x)`),
+               names_to = "esperanza", values_to = "horas") |>
+  ggplot(aes(educ, horas, colour = esperanza, linetype = esperanza)) +
+  geom_hline(yintercept = 0, colour = "grey60") +
+  geom_line(linewidth = 1.5) +
+  scale_colour_manual(values = c("Latente E(y*|x) = xβ" = "black", "Condicional E(y|x, y > 0)" = col_dorado,
+                                 "Incondicional E(y|x)" = col_azul), name = NULL) +
+  scale_linetype_manual(values = c("Latente E(y*|x) = xβ" = "dashed", "Condicional E(y|x, y > 0)" = "solid",
+                                   "Incondicional E(y|x)" = "solid"), name = NULL) +
+  labs(title = "A. Horas esperadas según la educación", x = "Años de educación", y = "Horas anuales") +
+  tema_unam(14) + guides(colour = guide_legend(nrow = 2))
+g_e2 <- ggplot(esper_educ, aes(educ, prob)) +
+  geom_line(colour = col_azul_os, linewidth = 1.5) +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(title = "B. P(y > 0 | x) = Φ(xβ/σ)", x = "Años de educación", y = "Probabilidad de trabajar") +
+  tema_unam(14)
+g_e1 + g_e2 + plot_layout(widths = c(1.6, 1))
+```
+
+-   En la educación media, un año más eleva las horas **deseadas** en `r fmt(ef_ref["latente"], 1)`, las de **quienes trabajan** en `r fmt(ef_ref["condicional"], 1)` y las **promedio de todas** en `r fmt(ef_ref["incondicional"], 1)`; la probabilidad de trabajar sube `r pp(ef_ref["prob"], 1)` pp.
+-   Mismo $\hat\beta_{educ}$, cuatro respuestas: la pendiente de cada curva **cambia** con la educación (y con el resto de $\mathbf{x}$).
+
+#### Antes de calcularlos: ¿qué son el APE y el PEA? {.smaller}
+
+-   En el Tobit el efecto sobre $\text{E}(y \mid \mathbf{x})$ es $\Phi(\mathbf{x}\boldsymbol\beta/\sigma)\,\beta_j$: **cambia con** $\mathbf{x}$, así que cada mujer tiene **su propio** efecto parcial.
+
+-   Para reportar **un** número se **promedia** el efecto sobre la distribución de $\mathbf{x}$ (idea de Wooldridge, 2010; la vimos en la clase de respuesta binaria):
+
+::: definicion
+**Efecto parcial promedio (APE):** $\quad \text{APE}_j = \text{E}_{\mathbf{x}}\left[\Phi(\mathbf{x}\boldsymbol\beta/\sigma)\right]\beta_j$
+
+**Efecto parcial en el promedio (PEA):** $\quad \text{PEA}_j = \Phi(\bar{\mathbf{x}}\boldsymbol\beta/\sigma)\,\beta_j$
+:::
+
+-   **APE** = promedio de los efectos de **cada** mujer; **PEA** = efecto de la mujer **promedio**.
+
+-   Como $\Phi(\cdot)$ no es lineal, en general $\text{APE} \neq \text{PEA}$ (el promedio de $\Phi$ no es $\Phi$ del promedio).
+
+::: notes
+Misma lógica que en respuesta binaria: cada mujer tiene su propio factor Φ(c_i). Una mujer que casi seguro trabaja (Φ cercano a 1) recibe casi todo el efecto β, porque un año más de educación se traduce casi íntegro en horas; una que casi seguro no trabaja (Φ cercano a 0) casi no cambia sus horas observadas, porque sigue en la esquina. El APE calcula el efecto de cada una y promedia; el PEA arma una mujer "promedio" (con `r fmt(mean(mroz$kidslt6), 2)` hijos pequeños, que no existe) y calcula sólo su efecto. En las siguientes diapositivas lo hacemos primero para tres mujeres reales y después para las `r nrow(mroz)`.
+:::
+
+#### Paso a paso: tres mujeres reales, tres efectos distintos {.smaller}
+
+```{r}
+#| label: tobit_tres_mujeres
+#| echo: false
+
+p_i <- pnorm(c_i)                                    # P(y > 0 | x_i) de cada mujer
+ef_educ_i <- p_i * pend["educ"]                      # efecto de educ de cada mujer sobre E(y|x)
+idx3 <- sapply(c(0.1, 0.5, 0.9), \(q) which.min(abs(p_i - quantile(p_i, q))))  # percentiles 10, 50, 90 de Φ
+
+tres <- tibble(Mujer = c("A", "B", "C"), `Fila en mroz` = idx3,
+               Edad = df_mroz$age[idx3], Educ = df_mroz$educ[idx3], `Hijos < 6` = df_mroz$kidslt6[idx3],
+               `Horas obs.` = df_mroz$hours[idx3],
+               `(1) xβ (horas)` = c_i[idx3] * sigma, `(2) z = xβ/σ` = c_i[idx3],
+               `(3) Φ(z)` = p_i[idx3], `(4) Φ(z)·β_educ` = ef_educ_i[idx3])
+kable(tres, digits = c(0, 0, 0, 0, 0, 0, 0, 2, 2, 1), align = "lrrrrrrrrr")
+```
+
+-   **Receta para cada mujer:** (1) índice $\mathbf{x}_i\hat{\boldsymbol\beta}$; (2) dividir entre $\hat\sigma =$ `r fmt(sigma, 1)`; (3) evaluar $\Phi(\cdot)$; (4) multiplicar por $\hat\beta_{educ} =$ `r fmt(pend["educ"], 1)`.
+-   Mismo $\hat\beta_{educ}$, pero el efecto sobre sus horas esperadas va de `r fmt(ef_educ_i[idx3[1]], 1)` (A, $\Phi =$ `r fmt(p_i[idx3[1]], 2)`) a `r fmt(ef_educ_i[idx3[3]], 1)` horas (C, $\Phi =$ `r fmt(p_i[idx3[3]], 2)`): cuanto más probable es que trabaje, más se acerca a $\hat\beta$.
+
+::: ojo
+**Ojo:** $\Phi(z)$ es una probabilidad **predicha** con sus $\mathbf{x}$, no su resultado: la mujer A trabajó `r fmt(df_mroz$hours[idx3[1]], 0)` horas y la C, `r fmt(df_mroz$hours[idx3[3]], 0)`. El efecto parcial depende de $\mathbf{x}_i$, no de la $y_i$ observada.
+:::
+
+::: notes
+Sugerencia: hacer en el pizarrón el cálculo de la mujer B con calculadora. Su índice xβ está en horas "deseadas"; al dividir entre σ lo pasamos a desviaciones estándar; Φ de ese número es su probabilidad de trabajar; y el efecto de un año más de educación sobre sus horas esperadas es esa probabilidad por β. Las mujeres A, B y C son las de los percentiles 10, 50 y 90 de la probabilidad estimada de trabajar. Después preguntar: si tuviéramos que reportar UN número para las `r nrow(mroz)`, ¿qué haríamos? Respuesta natural: promediar los `r nrow(mroz)` efectos (APE).
+:::
+
+#### Promediar (APE) o evaluar en el promedio (PEA) en R {.smaller}
+
+```{r}
+#| label: tobit_ape_pea
+#| echo: true
+
+# PEA: la "mujer promedio" (exper^2 se evalúa en el cuadrado de la media de exper)
+X_mean <- colMeans(X)
+X_mean["I(exper^2)"] <- X_mean["exper"]^2
+z_cond <- sum(X_mean * beta_excluding_last) / sigma  # índice de la mujer promedio
+fact <- pnorm(z_cond)                                # factor del PEA: Φ(x̄β/σ)
+# APE: promedio de los factores de todas las mujeres
+fact_ape <- mean(pnorm(c_i))                         # factor del APE: promedio de Φ(x_iβ/σ)
+c(z_media = unname(z_cond), factor_PEA = unname(fact), factor_APE = fact_ape)
+```
+
+-   **PEA:** la probabilidad estimada de que una mujer con características promedio trabaje es `r fmt(fact, 3)`; su efecto parcial es `r fmt(fact, 3)` $\times \hat\beta_j$.
+-   **APE:** el promedio de los `r nrow(df_mroz)` factores es `r fmt(fact_ape, 3)`; el APE es `r fmt(fact_ape, 3)` $\times \hat\beta_j$. Son distintos porque el promedio de $\Phi$ no es $\Phi$ del promedio.
+
+#### De muchos efectos individuales a un solo número (APE) {.smaller}
+
+```{r}
+#| label: g-ape-pea-hist
+#| echo: false
+#| fig-width: 11
+#| fig-height: 4.6
+
+ape_educ <- mean(ef_educ_i); pea_educ <- unname(fact * pend["educ"])
+tibble(efecto = ef_educ_i) |>
+  ggplot(aes(efecto)) +
+  geom_histogram(bins = 35, fill = col_gris, colour = "white") +
+  geom_vline(xintercept = ape_educ, colour = col_azul, linewidth = 1.5) +
+  geom_vline(xintercept = pea_educ, colour = col_dorado, linewidth = 1.5, linetype = "dashed") +
+  annotate("label", x = ape_educ, y = Inf, vjust = 1.3, hjust = 1.05,
+           label = paste0("APE = ", fmt(ape_educ, 1), " horas"), fill = col_azul, colour = "white", size = 5) +
+  annotate("label", x = pea_educ, y = Inf, vjust = 3, hjust = -0.05,
+           label = paste0("PEA = ", fmt(pea_educ, 1), " horas"), fill = col_dorado, size = 5) +
+  labs(title = "Efecto de un año más de educación sobre E(horas | x), mujer por mujer",
+       subtitle = "Efecto individual = Φ(x_i b / s) × b_educ; tope = b_educ (si fuera seguro que trabaja)",
+       x = "Efecto parcial individual (horas anuales)", y = "Número de mujeres") +
+  tema_unam(16)
+```
+
+-   El APE (`r fmt(ape_educ, 1)` horas) es el **promedio** de este histograma; el PEA (`r fmt(pea_educ, 1)`) es el efecto de una sola mujer "promedio". Reporte siempre **cuál** calculó.
+
+#### Efectos parciales: en la media (PEA) y promedio (APE) {.smaller}
+
+```{r}
+#| label: tobit_outcomes6
+#| echo: true
+
+# Efecto de exper incluye el término cuadrático
+d_exper_media <- pend["exper"] + 2 * pend["I(exper^2)"] * mean(df_mroz$exper)
+d_exper_i     <- pend["exper"] + 2 * pend["I(exper^2)"] * df_mroz$exper
+
+vars <- c("age", "educ", "nwifeinc", "kidslt6", "kidsge6")
+efectos <- tibble(
+  Variable     = c(vars, "exper"),
+  `Tobit β`    = c(pend[vars], d_exper_media),
+  `PEA: Φ(x̄β/σ)·β` = c(pend[vars] * fact, d_exper_media * fact),
+  `APE: prom[Φ(xᵢβ/σ)]·β` = c(pend[vars] * mean(pnorm(c_i)), mean(d_exper_i * pnorm(c_i))),
+  `MCO todas`  = c(coef(modelo_ols)[vars],
+                   coef(modelo_ols)["exper"] + 2 * coef(modelo_ols)["I(exper^2)"] * mean(df_mroz$exper)))
+kable(efectos, digits = 1)
+```
+
+[Para `exper` se incluye el término cuadrático: Tobit β, PEA y MCO se evalúan en la experiencia media (`r round(mean(df_mroz$exper), 1)` años); el APE promedia $(\hat\beta_{exper} + 2\hat\beta_{exper^2}exper_i)\Phi(\mathbf{x}_i\hat{\boldsymbol\beta}/\hat\sigma)$ sobre las `r nrow(df_mroz)` mujeres.]{.nota-pie}
+
+#### Interpretación de los efectos parciales {.smaller}
+
+-   **Educación:** un año adicional se asocia con `r round(efectos$"APE: prom[Φ(xᵢβ/σ)]·β"[efectos$Variable == "educ"], 1)` horas anuales más **en promedio para toda la población** (APE), no `r round(pend["educ"], 1)` (eso es sobre $y^*$).
+-   **Hijos menores de 6 años:** cada hijo pequeño adicional se asocia con `r round(abs(efectos$"APE: prom[Φ(xᵢβ/σ)]·β"[efectos$Variable == "kidslt6"]), 0)` horas anuales **menos** (APE; aproximación con derivada para una variable discreta).
+-   **Ingreso no laboral (`nwifeinc`, miles de USD):** efecto negativo y pequeño: `r round(efectos$"APE: prom[Φ(xᵢβ/σ)]·β"[efectos$Variable == "nwifeinc"], 1)` horas por cada mil dólares.
+-   Los APE del Tobit se parecen mucho más a MCO que los $\hat\beta$ del Tobit: **comparar efectos parciales, no coeficientes**.
+
+::: ojo
+**Ojo (causalidad):** son efectos parciales de un modelo **condicional a** $\mathbf{x}$. Por el camino $D \leftarrow U \to y^*$ del DAG, el de `kidslt6` debe leerse como asociación salvo que aceptemos que no hay confusores no observados.
+:::
+
+#### Los cuatro efectos parciales de una variable (APE) {.smaller}
+
+```{r}
+#| label: tobit_cuatro_efectos
+#| echo: false
+
+lam_i <- dnorm(c_i) / pnorm(c_i)                    # razón inversa de Mills de cada mujer
+b4 <- c(educ = unname(pend["educ"]), kidslt6 = unname(pend["kidslt6"]),
+        nwifeinc = unname(pend["nwifeinc"]), age = unname(pend["age"]))
+cuatro <- tibble(
+  Variable = names(b4),
+  `Latente: β` = b4,
+  `P(y > 0): prom[φ(c)]·β/σ (pp)` = 100 * mean(dnorm(c_i)) * b4 / s_tob,
+  `E(y|x, y > 0): prom[1 − λ(c)(c + λ(c))]·β` = mean(1 - lam_i * (c_i + lam_i)) * b4,
+  `E(y|x): prom[Φ(c)]·β` = mean(pnorm(c_i)) * b4)
+kable(cuatro, digits = c(0, 1, 2, 1, 1), align = "lrrrr")
+```
+
+-   **Educación:** un año más se asocia con `r pp(mean(dnorm(c_i)) * b4["educ"] / s_tob, 1)` pp más de probabilidad de trabajar, `r fmt(mean(1 - lam_i * (c_i + lam_i)) * b4["educ"], 1)` horas más entre quienes trabajan y `r fmt(mean(pnorm(c_i)) * b4["educ"], 1)` horas más en promedio para todas.
+-   Mismo signo en las cuatro columnas (restricción del Tobit); sólo la de $\text{E}(y \mid \mathbf{x})$ es comparable con MCO sobre todas las mujeres.
+
+#### Descomposición McDonald–Moffitt en `mroz` {.smaller}
+
+```{r}
+#| label: g-mcdonald
+#| echo: false
+#| fig-height: 4.6
+
+c_bar  <- unname(z_cond); s_hat <- unname(sigma)
+lam_bar <- dnorm(c_bar) / pnorm(c_bar)
+E_cond <- c_bar * s_hat + s_hat * lam_bar                    # E(y | x̄, y > 0)
+b_mm   <- c(pend[c("educ", "age", "nwifeinc", "kidslt6")], exper = unname(d_exper_media))
+descomp <- tibble(Variable = names(b_mm), b = b_mm) |>
+  mutate(`Margen extensivo (entrar a trabajar)` = dnorm(c_bar) * b / s_hat * E_cond,
+         `Margen intensivo (más horas de quienes trabajan)` = pnorm(c_bar) * b * (1 - lam_bar * (c_bar + lam_bar)),
+         total = pnorm(c_bar) * b)
+descomp_largo <- descomp |>
+  pivot_longer(starts_with("Margen"), names_to = "margen", values_to = "efecto")
+
+ggplot(descomp_largo, aes(x = efecto, y = Variable, fill = margen)) +
+  geom_col(width = 0.6) +
+  geom_point(data = descomp, aes(x = total, y = Variable), inherit.aes = FALSE, shape = 23, size = 4, fill = "white") +
+  geom_vline(xintercept = 0, colour = "grey40") +
+  facet_wrap(~ Variable == "kidslt6", scales = "free", ncol = 2,
+             labeller = as_labeller(c(`FALSE` = "Variables continuas", `TRUE` = "kidslt6"))) +
+  scale_fill_manual(values = c(col_azul, col_dorado), name = NULL) +
+  labs(title = "Efecto sobre E(y|x) = margen extensivo + margen intensivo (en x̄)",
+       subtitle = "Rombo blanco = efecto total Φ(x̄β/σ)·β", x = "Horas anuales", y = NULL) +
+  tema_unam(14) + guides(fill = guide_legend(nrow = 1))
+```
+
+-   En $\bar{\mathbf{x}}$, alrededor del `r round(100 * descomp$"Margen extensivo (entrar a trabajar)"[1] / descomp$total[1])`% del efecto total de `educ` proviene del **margen extensivo** (más mujeres trabajando).
+-   La proporción es **la misma para todas las variables**: en el Tobit sólo depende de $\bar{\mathbf{x}}\boldsymbol\beta/\sigma$, pues es $\lambda(c)[c + \lambda(c)]$. Es otra cara de la restricción "un solo $\boldsymbol\beta$ para ambos márgenes".
+
+#### Bondad de ajuste: $R^2$ del Tobit {.smaller}
+
+-   Wooldridge propone usar el cuadrado de la correlación entre $y_i$ y $\widehat{\text{E}}(y_i \mid \mathbf{x}_i) = \Phi(\mathbf{x}_i\hat{\boldsymbol\beta}/\hat\sigma)\mathbf{x}_i\hat{\boldsymbol\beta} + \hat\sigma\phi(\mathbf{x}_i\hat{\boldsymbol\beta}/\hat\sigma)$:
+
+```{r}
+#| label: tobit_r2
+#| echo: true
+
+xB_i <- as.vector(X %*% beta_excluding_last)
+z    <- xB_i / sigma
+yhat <- pnorm(z) * xB_i + sigma * dnorm(z)   # E(y|x) del Tobit (nunca negativa)
+R2_tobit <- cor(df_mroz$hours, yhat)^2
+c(R2_Tobit = R2_tobit, R2_MCO = summary(modelo_ols)$r.squared,
+  pred_negativas_MCO = sum(fitted(modelo_ols) < 0))
+```
+
+-   El Tobit ajusta mejor la media condicional y **nunca** predice horas negativas; MCO predice `r sum(fitted(modelo_ols) < 0)` valores negativos.
+
+#### Diagnóstico informal: Probit vs Tobit {.smaller}
+
+-   Si el Tobit es correcto, $P(y>0 \mid \mathbf{x}) = \Phi(\mathbf{x}\boldsymbol\beta/\sigma)$: un **probit** de $1[y>0]$ sobre $\mathbf{x}$ debe estimar $\boldsymbol\beta/\sigma$.
+
+```{r}
+#| label: tobit_vs_probit
+#| echo: true
+
+probit_inlf <- glm(inlf ~ age + educ + exper + I(exper^2) + nwifeinc + kidslt6 + kidsge6,
+                   family = binomial(link = "probit"), data = df_mroz)
+round(cbind(Probit = coef(probit_inlf), `Tobit β/σ` = beta_excluding_last / sigma), 4)
+```
+
+-   Aquí `educ` difiere bastante (`r round(coef(probit_inlf)["educ"], 3)` vs `r round(beta_excluding_last["educ"] / sigma, 3)`) y `kidsge6` cambia de signo (aunque ambos son cercanos a cero): señal de alerta, sobre todo para `educ`.
+-   Si difieren mucho (sobre todo en signo), el Tobit puede ser demasiado restrictivo: un mismo $\boldsymbol\beta$ gobierna **participar** y **cuánto**. Alternativa: modelos de dos partes / *double hurdle* (Cragg, 1971).
+
+## VI. Selección muestral: modelo de Heckman {.seccion background-color="#303864"}
+
+Cuando $y$ sólo existe para quienes **eligieron** algo
+
+#### Motivación: la muestra no siempre es aleatoria {.smaller}
+
+-   Con datos observacionales, **qué observaciones vemos** suele ser resultado de una **decisión** (participar o no en el mercado laboral).
+-   A diferencia de la exclusión deliberada en el diseño de encuestas:
+    -   Truncamiento incidental.
+    -   Desgaste (*attrition*) en estudios longitudinales.
+    -   Falta de respuesta no aleatoria.
+-   Casos comunes:
+    -   Mujeres que no trabajan → su **salario ofrecido** no se observa.
+    -   Participación en programas sociales; migrar o no; estudiar o no.
+
+#### El problema en una ecuación {.smaller}
+
+::: pregunta
+¿Cuánto **ganaría** una mujer que hoy **no** trabaja? Su salario ofrecido existe, pero no lo vemos.
+:::
+
+-   Queremos la ecuación **poblacional** del salario ofrecido: $y_1 = \mathbf{x}_1\boldsymbol\beta_1 + u_1$.
+-   Pero **sólo observamos** $y_1$ si $y_2 = 1$ (la mujer trabaja, la persona declara su ingreso, el hogar se inscribe…).
+-   Quienes se **autoseleccionan** pueden tener características no observadas distintas:
+
+$$\text{E}(u_1 \mid \mathbf{x}, y_2 = 1) \neq 0 \quad \Rightarrow \quad \text{E}(y_1 \mid \mathbf{x}, y_2 = 1) \neq \mathbf{x}_1\boldsymbol\beta_1$$
+
+-   MCO en la submuestra seleccionada viola el supuesto de media condicional cero: es **inconsistente**.
+
+#### DAG: la selección como colisionador {.smaller}
+
+```{r}
+#| label: g-dag-heckman
+#| echo: false
+#| fig-height: 5.2
+
+dag_heck <- dagify(
+  wstar ~ E + U,
+  S ~ E + U + K,
+  w ~ wstar + S,
+  coords = list(x = c(E = 0, wstar = 4, S = 2, U = 5, K = 0.3, w = 6),
+                y = c(E = 0, wstar = 0, S = -1.5, U = -1.5, K = -1.5, w = -0.75)))
+
+dibuja_dag(dag_heck,
+  roles = c(E = "Tratamiento", wstar = "Resultado (latente)", S = "Selección", U = "No observado",
+            K = "Exclusión", w = "Observado"),
+  desc = c(E = "educ", wstar = "log salario\nofrecido", S = "inlf = 1 (participa)",
+           U = "habilidad, motivación,\nsalario de reserva", K = "kidslt6, kidsge6,\nnwifeinc, age",
+           w = "log(wage)\nsólo si S = 1"),
+  condicionado = "S", latentes = "U", resaltar = c("E->S", "U->S", "U->wstar"), nudge = -0.38)
+```
+
+[Camino resaltado en dorado: $E \to S \leftarrow U \to w^*$. $S$ es un **colisionador** (dos flechas apuntan a él).]{.nota-pie}
+
+#### ¿Por qué condicionar en $S$ sesga? {.smaller}
+
+-   Un colisionador **cierra** el camino por defecto. **Controlar por él lo abre**: las dos variables que apuntan al colisionador quedan relacionadas (Huntington-Klein, 2021, sec. 8.5).
+-   Una forma común de controlar por un colisionador es **seleccionar la muestra**: estudiar sólo a mujeres que trabajan **es** condicionar en $S = 1$.
+-   Entre las que trabajan, una mujer con poca educación **debe** tener un $U$ alto (si no, no trabajaría) → dentro de la muestra, `educ` y $U$ se correlacionan **negativamente**.
+-   Resultado: MCO en la muestra de trabajadoras mezcla el efecto de `educ` con el de $U$ → **sesgo de selección** (*collider bias*).
+
+::: ojo
+**Ojo:** el sesgo de selección no requiere que $U$ cause `educ`; basta con que $U$ afecte **a la vez** la participación y el salario.
+:::
+
+#### Colisionador: verlo con datos simulados {.smaller}
+
+```{r}
+#| label: collider_sim
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4.6
+
+# Datos simulados (no son datos reales): educación y habilidad (U) INDEPENDIENTES
+set.seed(2024)
+n_c    <- 1500
+educ_c <- rnorm(n_c)                              # educación (estandarizada)
+u_c    <- rnorm(n_c)                              # habilidad / motivación (no observada)
+trab_c <- (educ_c + u_c + rnorm(n_c, sd = 0.5)) > 0.4   # S = 1: trabaja si educ y U son altas en conjunto
+
+df_c <- tibble(educ = educ_c, u = u_c, trab = trab_c)
+
+cor_todas <- cor(df_c$educ, df_c$u)
+cor_trab  <- with(filter(df_c, trab), cor(educ, u))
+
+lim_c <- coord_cartesian(xlim = c(-3.5, 3.5), ylim = c(-3.5, 3.5))
+
+g_c1 <- ggplot(df_c, aes(educ, u)) +
+  geom_point(colour = col_gris, alpha = 0.35, size = 1.8) +
+  geom_smooth(method = "lm", se = FALSE, colour = col_dorado, linewidth = 1.6) +
+  labs(title = "Todas las mujeres",
+       subtitle = paste0("Correlación educ–U = ", formatC(cor_todas, format = "f", digits = 2)),
+       x = "Educación (estandarizada)", y = "U: habilidad / motivación") +
+  lim_c + tema_unam()
+
+g_c2 <- ggplot(df_c, aes(educ, u)) +
+  geom_point(colour = col_gris, alpha = 0.15, size = 1.8) +
+  geom_point(data = filter(df_c, trab), colour = col_azul, alpha = 0.7, size = 1.8) +
+  geom_smooth(data = filter(df_c, trab), method = "lm", se = FALSE, colour = col_dorado, linewidth = 1.6) +
+  labs(title = "Sólo las que trabajan, S = 1 (en azul)",
+       subtitle = paste0("Correlación educ–U = ", formatC(cor_trab, format = "f", digits = 2)),
+       x = "Educación (estandarizada)", y = NULL) +
+  lim_c + tema_unam()
+
+g_c1 + g_c2
+```
+
+-   `educ` y $U$ se generaron **independientes** (correlación `r formatC(cor_todas, format = "f", digits = 2)`).
+
+-   Entre las que **trabajan** la correlación es `r formatC(cor_trab, format = "f", digits = 2)`: con poca educación, sólo trabaja quien tiene un $U$ alto. Como $U$ también entra en el salario, MCO en esa submuestra **atribuye a `educ` parte del efecto de** $U$.
+
+::: notes
+Datos simulados, no reales. Preguntar primero: "en toda la población, ¿educación y habilidad están relacionadas?" (no, se generaron independientes). Luego quedarse sólo con las que trabajan: una mujer con poca educación que aun así trabaja "tiene que" tener mucha habilidad o motivación; si no, no habría entrado. Por eso, dentro de la muestra, aparece una relación negativa que no existe en la población. Ese es el sesgo de selección: no hace falta que U cause la educación, basta con que U y la educación "choquen" en la decisión de trabajar.
+:::
+
+#### Truncamiento: seleccionar por el resultado {.smaller}
+
+```{r}
+#| label: g-dag-trunc
+#| echo: false
+#| fig-height: 3.6
+
+dag_trunc <- dagify(ystar ~ X + U, S ~ ystar,
+                    coords = list(x = c(X = 0, ystar = 2, U = 1, S = 4), y = c(X = 0, ystar = 0, U = -1, S = 0)))
+dibuja_dag(dag_trunc,
+  roles = c(X = "Tratamiento", ystar = "Resultado (latente)", U = "No observado", S = "Selección"),
+  desc = c(X = "x", ystar = "resultado", U = "error u", S = "S = 1[y* > 0]: sólo estas\nunidades entran a la base"),
+  condicionado = "S", latentes = "U", resaltar = c("X->ystar", "U->ystar"), nudge = -0.4)
+```
+
+-   Con **datos truncados** la muestra se elige **por el propio resultado**: $y^*$ es un colisionador ($X \to y^* \leftarrow U$) y $S$ es su **descendiente** (una consecuencia de $y^*$). Condicionar en un descendiente de un colisionador también abre el camino: en la muestra, $x$ y $u$ se correlacionan.
+-   Eso es exactamente lo que hizo "MCO (sólo $y > 0$)" en la simulación del Tobit. Remedio: regresión truncada (Hausman–Wise), p. ej. `truncreg::truncreg`.
+
+#### Modelo de selección de Heckman (notación de Wooldridge) {.smaller}
+
+$$y_1 = \mathbf{x}_1\boldsymbol\beta_1 + u_1 \qquad \text{(ecuación de resultado)}$$ $$y_2 = 1[\mathbf{x}\boldsymbol\delta_2 + v_2 > 0] \qquad \text{(ecuación de selección)}$$
+
+Supuestos (Wooldridge, 2010, cap. 19):
+
+1.  $(\mathbf{x}, y_2)$ siempre se observan; $y_1$ sólo cuando $y_2 = 1$.
+2.  $(u_1, v_2)$ es independiente de $\mathbf{x}$ con media cero.
+3.  $v_2 \sim \text{Normal}(0, 1)$.
+4.  $\text{E}(u_1 \mid v_2) = \gamma_1 v_2$.
+
+-   $\mathbf{x}_1$ son las explicativas del salario; $\mathbf{x}$ incluye a $\mathbf{x}_1$ **y** otras variables (restricción de exclusión).
+
+#### Derivación: el término omitido es $\lambda$ {.smaller}
+
+$$\text{E}(y_1 \mid \mathbf{x}, v_2) = \mathbf{x}_1\boldsymbol\beta_1 + \text{E}(u_1 \mid \mathbf{x}, v_2) = \mathbf{x}_1\boldsymbol\beta_1 + \gamma_1 v_2$$
+
+Como $y_2 = 1 \iff v_2 > -\mathbf{x}\boldsymbol\delta_2$ y $v_2 \sim \text{Normal}(0,1)$:
+
+$$\text{E}(y_1 \mid \mathbf{x}, y_2 = 1) = \mathbf{x}_1\boldsymbol\beta_1 + \gamma_1\,\text{E}(v_2 \mid v_2 > -\mathbf{x}\boldsymbol\delta_2) = \mathbf{x}_1\boldsymbol\beta_1 + \gamma_1\,\lambda(\mathbf{x}\boldsymbol\delta_2)$$
+
+::: idea
+**Intuición:** MCO en la muestra seleccionada omite la variable $\lambda(\mathbf{x}\boldsymbol\delta_2)$. Como $\lambda$ depende de $\mathbf{x}$, el resultado es un **sesgo de variable omitida**. Si $\gamma_1 = 0$, no hay sesgo.
+:::
+
+-   Bajo normalidad bivariada: $\gamma_1 = \rho_1\sigma_1$, con $\rho_1 = \text{Corr}(u_1, v_2)$ y $\sigma_1 = \text{sd}(u_1)$.
+
+::: notes
+Leer la ecuación en palabras: entre las que trabajan, el error del salario tiene media γ1·λ, no cero. λ es grande para mujeres con baja probabilidad de trabajar (las que "no deberían" estar en la muestra según sus x y, si están, es porque tienen un v2 alto) y pequeña para las que casi seguro trabajan. Si γ1 \> 0, las mujeres con baja probabilidad de participar que sí trabajan tienen salarios más altos de lo que predicen sus x. Omitir λ es omitir una variable correlacionada con x: el sesgo de variable omitida de siempre. Es la misma λ de la densidad truncada del Tobit, ahora aplicada a la ecuación de selección.
+:::
+
+#### Correspondencia de notación {.smaller}
+
+| Wooldridge (2010) | Notación alternativa común | Paquete sampleSelection |
+|------------------------|------------------------|------------------------|
+| $y_2$ (selección) | $D_i$ | `inlf` (ecuación `selection`) |
+| $\mathbf{x}\boldsymbol\delta_2$ | $z_i\gamma$ | índice del probit |
+| $y_1 = \mathbf{x}_1\boldsymbol\beta_1 + u_1$ | $y_i = x_i\beta + \varepsilon_i$ | ecuación `outcome` |
+| $\gamma_1 = \rho_1\sigma_1$ | $\rho\sigma$ | `invMillsRatio` |
+| $\rho_1$, $\sigma_1$ | $\rho$, $\sigma$ | `rho`, `sigma` |
+| $\lambda(\mathbf{x}\boldsymbol\delta_2)$ | $\lambda(z_i\hat\gamma)$ | razón inversa de Mills |
+
+#### Procedimiento de dos pasos de Heckman (Heckit) {.smaller}
+
+1.  **Etapa de selección (probit) con las** $N$ observaciones: probit de $y_{i2}$ sobre $\mathbf{x}_i$ → $\hat{\boldsymbol\delta}_2$. Calcular
+
+$$\hat\lambda_{i2} = \lambda(\mathbf{x}_i\hat{\boldsymbol\delta}_2) = \frac{\phi(\mathbf{x}_i\hat{\boldsymbol\delta}_2)}{\Phi(\mathbf{x}_i\hat{\boldsymbol\delta}_2)}$$
+
+2.  **Etapa de resultado con la submuestra** $y_{i2} = 1$: MCO de $y_{i1}$ sobre $\mathbf{x}_{i1}$ y $\hat\lambda_{i2}$ → $\hat{\boldsymbol\beta}_1$, $\hat\gamma_1$.
+
+-   **Prueba de sesgo de selección:** $H_0: \gamma_1 = 0$ con el estadístico $t$ usual de $\hat\gamma_1$ (válido bajo $H_0$).
+-   Si $\gamma_1 \neq 0$, los errores estándar de MCO del paso 2 son **incorrectos** (hay un regresor generado): `sampleSelection` los corrige.
+-   Alternativa: estimar todo **conjuntamente por MV** (más eficiente, pero más dependiente de la normalidad bivariada).
+
+#### Identificación: la restricción de exclusión {.smaller}
+
+::: pregunta
+¿Qué variable cambia la decisión de **trabajar** pero **no** el salario que el mercado le ofrecería a una mujer?
+:::
+
+-   Si $\mathbf{x}_1 = \mathbf{x}$, el modelo sólo se identifica por la **no linealidad** de $\lambda(\cdot)$.
+-   Pero $\lambda(c)$ es casi **lineal** en buena parte de su rango (ver la gráfica de $\lambda$) → $\hat\lambda_{i2}$ casi colineal con $\mathbf{x}_1$ → estimador **muy impreciso**.
+-   Solución: al menos una variable en $\mathbf{x}$ que **afecte la participación pero no el salario ofrecido** (nodo $K$ del DAG).
+-   En `mroz`: `nwifeinc`, `age`, `kidslt6`, `kidsge6` se **excluyen** de la ecuación de salario.
+
+::: ojo
+**Ojo:** la exclusión es un **supuesto económico**, no algo que los datos prueben. ¿Los hijos pequeños afectan sólo la decisión de trabajar y no el salario ofrecido? Si hay discriminación o menor inversión en capital humano por maternidad, el supuesto se debilita.
+:::
+
+#### La exclusión en el DAG: cuándo se cumple y cuándo no {.smaller}
+
+```{r}
+#| label: g-dag-exclusion
+#| echo: false
+#| fig-width: 12
+#| fig-height: 4.6
+
+coords_ex <- list(x = c(E = 0, wstar = 3, S = 1.5, U = 4.2, K = 0), y = c(E = 0, wstar = 0, S = -1.3, U = -1.3, K = -1.3))
+dag_excl_ok  <- dagify(wstar ~ E + U,     S ~ E + U + K, coords = coords_ex)
+dag_excl_mal <- dagify(wstar ~ E + U + K, S ~ E + U + K, coords = coords_ex)
+roles_ex <- c(E = "Tratamiento", wstar = "Resultado (latente)", S = "Selección", U = "No observado", K = "Exclusión")
+desc_ex  <- c(E = "educ", wstar = "salario\nofrecido", S = "participa", U = "habilidad,\nmotivación", K = "kidslt6")
+
+g_ok  <- dibuja_dag(dag_excl_ok, roles_ex, desc_ex, condicionado = "S", latentes = "U",
+                    resaltar = "K->S", nudge = -0.33) +
+  labs(title = "Se cumple: K sólo mueve la participación")
+g_mal <- dibuja_dag(dag_excl_mal, roles_ex, desc_ex, condicionado = "S", latentes = "U",
+                    resaltar = c("K->S", "K->wstar"), nudge = -0.33) +
+  labs(title = "Se viola: K también afecta el salario ofrecido")
+(g_ok + g_mal) + plot_layout(guides = "collect") &
+  theme(legend.position = "bottom", plot.title = element_text(colour = col_azul, face = "bold"))
+```
+
+-   **Izquierda:** comparar mujeres con la misma `educ` pero distinto `kidslt6` cambia **quién entra** a la muestra sin cambiar su salario ofrecido → esa variación separa $\hat\lambda$ de $\mathbf{x}_1$.
+-   **Derecha:** con **penalización por maternidad** ($K \to w^*$), la variable excluida también mueve el salario y la corrección mezcla ambos efectos.
+
+::: notes
+Analogía de la palanca: la variable excluida es una palanca que cambia la composición de la muestra (quién trabaja) sin tocar el salario ofrecido. Al mover la palanca vemos cómo cambian los salarios observados sólo porque cambia quién está en la muestra, y eso permite estimar el término de selección γ1·λ por separado de x1. Sin palanca (x1 = x), la única forma de separar λ de x1 es la curvatura de λ, que es casi una recta en el rango relevante (lo veremos en la simulación de Monte Carlo y con los datos de Mroz). Lo que los datos SÍ pueden mostrar es que la palanca mueve la participación (prueba conjunta en el probit, más adelante); lo que NO pueden mostrar es que no mueve el salario: eso se argumenta con teoría económica.
+:::
+
+#### Simulación: una muestra con selección {.smaller}
+
+```{r}
+#| label: g-heck-scatter
+#| echo: false
+#| fig-height: 5
+
+# DGP con verdad conocida: y1 = 1 + 0.5 x1 + u1; y2 = 1[x1 + z + v2 > 0]; Corr(u1, v2) = 0.8
+set.seed(2025)
+n_h <- 1000
+sim_h <- tibble(x1 = rnorm(n_h), z = rnorm(n_h), v2 = rnorm(n_h),
+                u1 = 0.8 * v2 + sqrt(1 - 0.8^2) * rnorm(n_h),
+                y1 = 1 + 0.5 * x1 + u1,
+                y2 = as.integer(x1 + z + v2 > 0))
+probit_h <- glm(y2 ~ x1 + z, family = binomial(link = "probit"), data = sim_h)
+sim_h <- sim_h |> mutate(idx = predict(probit_h, type = "link"), lambda = dnorm(idx) / pnorm(idx))
+ols_sel_h <- lm(y1 ~ x1, data = filter(sim_h, y2 == 1))
+heck_h    <- lm(y1 ~ x1 + lambda, data = filter(sim_h, y2 == 1))
+
+rectas_h <- tibble(x1 = seq(-3, 3, length.out = 100)) |>
+  mutate(`Verdad poblacional` = 1 + 0.5 * x1,
+         `MCO en seleccionados` = coef(ols_sel_h)[1] + coef(ols_sel_h)[2] * x1,
+         `Heckit (2 pasos)` = coef(heck_h)[1] + coef(heck_h)[2] * x1) |>
+  pivot_longer(-x1, names_to = "recta", values_to = "y")
+
+ggplot(sim_h, aes(x1, y1)) +
+  geom_point(aes(fill = factor(y2, labels = c("No observado (y2 = 0)", "Observado (y2 = 1)"))),
+             shape = 21, colour = "white", size = 2.2, alpha = 0.8) +
+  geom_line(data = rectas_h, aes(y = y, colour = recta, linetype = recta, group = recta), linewidth = 1.6) +
+  scale_fill_manual(values = c(col_gris_cl, col_gris), name = NULL) +
+  scale_colour_manual(values = c("Verdad poblacional" = "black", "MCO en seleccionados" = col_dorado,
+                                 "Heckit (2 pasos)" = col_azul), name = NULL) +
+  scale_linetype_manual(values = c("Verdad poblacional" = "solid", "MCO en seleccionados" = "solid",
+                                   "Heckit (2 pasos)" = "dashed"), name = NULL) +
+  labs(title = "Los seleccionados con x1 bajo tienen u1 alto: la recta de MCO se aplana",
+       subtitle = sprintf("Pendiente verdadera = 0.5 | MCO seleccionados = %.2f | Heckit = %.2f",
+                          coef(ols_sel_h)[2], coef(heck_h)[2]),
+       x = "x1", y = "y1") +
+  tema_unam(15) + theme(legend.box = "vertical")
+```
+
+#### Simulación de Monte Carlo: con y sin exclusión {.smaller}
+
+```{r}
+#| label: g-heck-mc
+#| echo: false
+#| fig-height: 4.6
+
+# Dos mundos: (A) la selección depende de una variable excluida z; (B) no existe tal variable
+heckit_2p <- function(y1, y2, X_sel, X_out) {
+  pr  <- glm(y2 ~ X_sel, family = binomial(link = "probit"))
+  idx <- predict(pr, type = "link"); lam <- dnorm(idx) / pnorm(idx)
+  s <- y2 == 1
+  coef(lm(y1[s] ~ X_out[s] + lam[s]))[2]
+}
+set.seed(2025)
+mc_heck <- map_dfr(1:500, \(r) {
+  n <- 1000; x1 <- rnorm(n); z <- rnorm(n); v2 <- rnorm(n)
+  u1 <- 0.8 * v2 + sqrt(1 - 0.8^2) * rnorm(n); y1 <- 1 + 0.5 * x1 + u1
+  sA <- as.integer(x1 + z + v2 > 0); sB <- as.integer(x1 + v2 > 0)
+  tibble(escenario = c("A. Con variable de exclusión z", "B. Sin variable de exclusión"),
+         `MCO en seleccionados` = c(coef(lm(y1[sA == 1] ~ x1[sA == 1]))[2], coef(lm(y1[sB == 1] ~ x1[sB == 1]))[2]),
+         `Heckit (2 pasos)` = c(heckit_2p(y1, sA, cbind(x1, z), x1), heckit_2p(y1, sB, x1, x1)))
+}) |> pivot_longer(-escenario, names_to = "estimador", values_to = "beta_hat")
+
+resumen_mc_h <- mc_heck |> group_by(escenario, estimador) |>
+  summarise(media = mean(beta_hat), de = sd(beta_hat), .groups = "drop")
+
+ggplot(mc_heck, aes(beta_hat, fill = estimador)) +
+  geom_density(alpha = 0.75, colour = NA) +
+  geom_vline(xintercept = 0.5, linetype = "dashed") +
+  facet_wrap(~ escenario) +
+  coord_cartesian(xlim = c(-0.5, 1.5)) +
+  scale_fill_manual(values = c("MCO en seleccionados" = col_dorado, "Heckit (2 pasos)" = col_azul), name = NULL) +
+  labs(title = "Pendiente estimada en 500 muestras (verdad = 0.5)", x = expression(hat(beta)[1]), y = "Densidad") +
+  tema_unam(15)
+```
+
+-   Con exclusión, Heckit centra en `r sprintf("%.2f", resumen_mc_h$media[resumen_mc_h$escenario == "A. Con variable de exclusión z" & resumen_mc_h$estimador == "Heckit (2 pasos)"])` (MCO: `r round(resumen_mc_h$media[resumen_mc_h$escenario == "A. Con variable de exclusión z" & resumen_mc_h$estimador == "MCO en seleccionados"], 2)`). Sin exclusión, la desviación estándar de Heckit sube de `r round(resumen_mc_h$de[resumen_mc_h$escenario == "A. Con variable de exclusión z" & resumen_mc_h$estimador == "Heckit (2 pasos)"], 2)` a `r round(resumen_mc_h$de[resumen_mc_h$escenario == "B. Sin variable de exclusión" & resumen_mc_h$estimador == "Heckit (2 pasos)"], 2)`.
+
+#### Ejemplo aplicado: función de salario ofrecido {.smaller}
+
+Estimar una **función de oferta salarial** para mujeres casadas con `mroz`:
+
+-   `r nrow(mroz)` mujeres en total y sólo `r sum(mroz$inlf == 1)` con salario observado → posible **sesgo de selección**.
+
+1.  **Selección (participación):** $inlf = 1[\mathbf{x}\boldsymbol\delta_2 + v_2 > 0]$, con $\mathbf{x}$ = (1, `educ`, `exper`, `exper²`, `nwifeinc`, `age`, `kidslt6`, `kidsge6`).
+2.  **Resultado (salario ofrecido):** $\log(wage) = \mathbf{x}_1\boldsymbol\beta_1 + u_1$, con $\mathbf{x}_1$ = (1, `educ`, `exper`, `exper²`); se estima sólo con $inlf = 1$ añadiendo $\hat\lambda_{i2}$.
+
+-   Pregunta implícita: retorno a la educación del **salario ofrecido** para **todas** las mujeres, no sólo las que trabajan.
+
+#### Estimación en R: `sampleSelection::selection()` {.smaller}
+
+```{r}
+#| label: heckit2
+#| echo: true
+
+p_load(sampleSelection)
+# Modelo de Heckman con restricciones de exclusión
+model_heckman_ex <- selection(
+  selection = inlf ~ age + kidslt6 + kidsge6 + nwifeinc + educ + exper + I(exper^2),
+  outcome   = log(wage) ~ educ + exper + I(exper^2),
+  data = mroz,
+  method = "2step")
+summary(model_heckman_ex)
+```
+
+#### Heckit "a mano": los dos pasos {.smaller}
+
+```{r}
+#| label: heckit_manual
+#| echo: true
+
+# Paso 1: probit con todas las mujeres y razón inversa de Mills
+probit_sel <- glm(inlf ~ age + kidslt6 + kidsge6 + nwifeinc + educ + exper + I(exper^2),
+                  family = binomial(link = "probit"), data = mroz)
+indice <- predict(probit_sel, type = "link")
+mroz$lambda_hat <- dnorm(indice) / pnorm(indice)
+# Paso 2: MCO sólo con trabajadoras, agregando lambda
+paso2 <- lm(log(wage) ~ educ + exper + I(exper^2) + lambda_hat, data = subset(mroz, inlf == 1))
+round(cbind(`A mano` = coef(paso2), selection = coef(model_heckman_ex, part = "outcome")), 5)
+```
+
+-   Mismos coeficientes; pero los errores estándar de `lm()` en el paso 2 **no** son válidos si $\gamma_1 \neq 0$: use los de `selection()`.
+
+#### La razón de Mills estimada en `mroz` {.smaller}
+
+```{r}
+#| label: g-mills-mroz
+#| echo: false
+#| fig-height: 4.4
+
+# Índice del probit (paso 1) y lambda_hat de la diapositiva anterior
+mroz_l <- mroz |> mutate(indice_probit = indice)
+
+ggplot(mills, aes(c, lambda)) +
+  geom_line(colour = col_azul, linewidth = 1.4) +
+  geom_rug(data = filter(mroz_l, inlf == 1), aes(x = indice_probit, y = NULL), colour = col_dorado, alpha = 0.7, length = unit(0.05, "npc")) +
+  geom_point(data = filter(mroz_l, inlf == 1), aes(x = indice_probit, y = lambda_hat), colour = col_azul_os, size = 1.4, alpha = 0.6) +
+  labs(title = paste0("Valores de λ(xδ̂₂) para las ", sum(mroz$inlf == 1), " trabajadoras"),
+       subtitle = "Rug dorado: índice del probit de cada trabajadora",
+       x = "Índice del probit  x δ̂₂", y = "λ") +
+  tema_unam()
+```
+
+-   En el rango donde caen las trabajadoras, $\lambda$ es **casi lineal**: sin una variable excluida, $\hat\lambda$ sería casi colineal con $\mathbf{x}_1$.
+
+#### ¿La exclusión tiene fuerza? Prueba conjunta en el probit {.smaller}
+
+-   Como la relevancia de un instrumento: la variable excluida debe **mover** la participación. Eso **sí** se puede probar:
+
+```{r}
+#| label: exclusion_lr
+#| echo: true
+
+# Probit sin las variables excluidas vs probit completo del paso 1
+probit_sin_excl <- glm(inlf ~ educ + exper + I(exper^2), family = binomial(link = "probit"), data = mroz)
+lr_excl <- anova(probit_sin_excl, probit_sel, test = "Chisq")
+lr_excl
+```
+
+-   Estadístico LR = `r fmt(lr_excl$Deviance[2], 1)` con `r lr_excl$Df[2]` g.l. ($p$-valor `r format.pval(lr_excl[["Pr(>Chi)"]][2], eps = 0.001)`): `age`, `kidslt6`, `kidsge6` y `nwifeinc` **sí** predicen la participación.
+-   Lo que **no** se puede probar con datos: que no afecten el salario ofrecido (la exclusión propiamente dicha).
+
+#### Interpretación {.smaller}
+
+1.  **Etapa 1 (probit):** las variables excluidas predicen la participación (LR = `r fmt(lr_excl$Deviance[2], 1)`) → base para identificar la corrección.
+2.  **Etapa 2:** el coeficiente de $\hat\lambda$ es $\hat\gamma_1 =$ `r round(coef(model_heckman_ex)["invMillsRatio"], 3)` con $p$-valor = `r round(summary(model_heckman_ex)$estimate["invMillsRatio", 4], 3)` → **no rechazamos** $H_0: \gamma_1 = 0$.
+3.  $\hat\rho_1 =$ `r round(coef(model_heckman_ex)["rho"], 3)`: correlación muy baja entre los no observables de participar y de salario.
+4.  Retorno a la educación: `r round(100 * coef(model_heckman_ex, part = "outcome")["educ"], 1)`% por año de educación con Heckit (en esta muestra, ≈ MCO).
+
+::: ojo
+**Ojo:** "no rechazar $H_0$" no prueba que no haya selección; con una exclusión débil la prueba tiene poca potencia. Además Heckman corrige la **selección**, no la **endogeneidad de `educ`** (habilidad $\to$ educ): para eso se necesitan otras estrategias (p. ej. variables instrumentales).
+:::
+
+#### Dos pasos vs máxima verosimilitud (MV) {.smaller}
+
+1.  El Heckit en **dos pasos** no proporciona errores estándar para $\sigma$ y $\rho$: limita la inferencia formal sobre esos parámetros.
+2.  En la estimación por **MV** no se incluye explícitamente $\hat\lambda$: las ecuaciones de selección y resultado se ajustan **al mismo tiempo** y el efecto de la razón de Mills se incorpora en la función de verosimilitud.
+3.  MV sí reporta errores estándar para $\rho$ y $\sigma$, porque todos los parámetros se estiman conjuntamente.
+4.  MV es más eficiente si la normalidad bivariada es correcta; dos pasos es más transparente y algo más robusto a errores de especificación.
+
+```{r}
+#| label: heckit_ml
+#| echo: true
+#| output: false
+
+model_mle <- selection(
+  selection = inlf ~ age + kidslt6 + kidsge6 + nwifeinc + educ + exper + I(exper^2),
+  outcome   = log(wage) ~ educ + exper + I(exper^2),
+  data = mroz, method = "ml")
+summary(model_mle)
+```
+
+#### MCO vs Heckit (2 pasos) vs Heckit (MV) {.smaller}
+
+```{r}
+#| label: heckit_tabla
+#| echo: false
+
+ols_heck_model <- lm(log(wage) ~ educ + exper + I(exper^2), data = subset(mroz, inlf == 1))
+
+fmt_ee <- function(b, se) sprintf("%.4f (%.4f)", b, se)   # coeficiente (error estándar)
+est_ols <- summary(ols_heck_model)$coefficients
+est_2p  <- summary(model_heckman_ex)$estimate
+est_ml  <- summary(model_mle)$estimate
+filas <- c("(Intercept)", "educ", "exper", "I(exper^2)")
+# En summary()$estimate las filas de resultado vienen después de las de selección
+pos_out <- function(est, f) which(rownames(est) == f)[2]
+tabla_h <- tibble(
+  Variable = c("constante", "educ", "exper", "exper²", "λ (γ₁)", "ρ₁", "N (trabajadoras)"),
+  MCO = c(sapply(filas, \(f) fmt_ee(est_ols[f, 1], est_ols[f, 2])), "—", "—", nobs(ols_heck_model)),
+  `Heckit 2 pasos` = c(sapply(filas, \(f) fmt_ee(est_2p[pos_out(est_2p, f), 1], est_2p[pos_out(est_2p, f), 2])),
+                       fmt_ee(est_2p["invMillsRatio", 1], est_2p["invMillsRatio", 2]),
+                       sprintf("%.4f", est_2p["rho", 1]), sum(mroz$inlf == 1)),
+  `Heckit MV` = c(sapply(filas, \(f) fmt_ee(est_ml[pos_out(est_ml, f), 1], est_ml[pos_out(est_ml, f), 2])),
+                  "—", fmt_ee(est_ml["rho", 1], est_ml["rho", 2]), sum(mroz$inlf == 1)))
+kable(tabla_h, align = "lccc")
+```
+
+-   Coeficientes muy parecidos y $\hat\lambda$ no significativo → la selección **no parece** sesgar el retorno a la educación en esta muestra.
+-   ¿Se justifica Heckman? Sí, como **prueba de robustez** cuando la teoría sugiere selección, aunque empíricamente la corrección resulte pequeña.
+
+#### Comparación gráfica de coeficientes {.smaller}
+
+```{r}
+#| label: g-coefs
+#| echo: false
+#| fig-height: 5.3
+
+# Panel A: ecuación de horas (hours)
+vars_h <- c("educ", "kidslt6", "nwifeinc", "age")
+se_tob <- sqrt(diag(vcov(modelo_tobit)))[vars_h]
+panel_a <- bind_rows(
+  tibble(var = vars_h, est = coef(modelo_ols)[vars_h], se = sqrt(diag(vcov(modelo_ols)))[vars_h], modelo = "MCO todas"),
+  tibble(var = vars_h, est = coef(modelo_ols_pos)[vars_h], se = sqrt(diag(vcov(modelo_ols_pos)))[vars_h], modelo = "MCO hours > 0"),
+  tibble(var = vars_h, est = pend[vars_h], se = se_tob, modelo = "Tobit β (latente)"),
+  tibble(var = vars_h, est = pend[vars_h] * mean(pnorm(c_i)), se = NA, modelo = "Tobit APE sobre E(y|x)")) |>
+  mutate(modelo = factor(modelo, levels = c("MCO todas", "MCO hours > 0", "Tobit β (latente)", "Tobit APE sobre E(y|x)")))
+
+ga <- ggplot(panel_a, aes(x = est, y = modelo, colour = modelo)) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_errorbar(aes(xmin = est - 1.96 * se, xmax = est + 1.96 * se), width = 0.2, orientation = "y", na.rm = TRUE) +
+  geom_point(size = 3) +
+  facet_wrap(~ var, scales = "free_x", nrow = 1) +
+  scale_colour_manual(values = c(col_gris, col_dorado, col_azul, col_azul_os), guide = "none") +
+  labs(title = "A. Horas anuales (hours)", x = "Horas", y = NULL) +
+  tema_unam(12)
+
+# Panel B: ecuación de log(wage)
+vars_w <- c("educ", "exper")
+panel_b <- bind_rows(
+  tibble(var = vars_w, est = est_ols[vars_w, 1], se = est_ols[vars_w, 2], modelo = "MCO trabajadoras"),
+  tibble(var = vars_w, est = sapply(vars_w, \(f) est_2p[pos_out(est_2p, f), 1]),
+         se = sapply(vars_w, \(f) est_2p[pos_out(est_2p, f), 2]), modelo = "Heckit 2 pasos"),
+  tibble(var = vars_w, est = sapply(vars_w, \(f) est_ml[pos_out(est_ml, f), 1]),
+         se = sapply(vars_w, \(f) est_ml[pos_out(est_ml, f), 2]), modelo = "Heckit MV")) |>
+  mutate(modelo = factor(modelo, levels = c("MCO trabajadoras", "Heckit 2 pasos", "Heckit MV")))
+
+gb <- ggplot(panel_b, aes(x = est, y = modelo, colour = modelo)) +
+  geom_errorbar(aes(xmin = est - 1.96 * se, xmax = est + 1.96 * se), width = 0.2, orientation = "y") +
+  geom_point(size = 3) +
+  facet_wrap(~ var, scales = "free_x", nrow = 1) +
+  scale_colour_manual(values = c(col_dorado, col_azul, col_azul_os), guide = "none") +
+  labs(title = "B. log(wage)", x = "Coeficiente (IC 95%)", y = NULL) +
+  tema_unam(12)
+
+ga / gb + plot_layout(heights = c(1, 0.8))
+```
+
+[A: el Tobit $\beta$ "parece" mayor que MCO, pero su APE es comparable (APE sin IC). B: MCO y Heckit casi coinciden.]{.nota-pie}
+
+## VII. Cierre {.seccion background-color="#303864"}
+
+Conclusiones, errores comunes y resumen
+
+#### Conclusiones generales {.smaller}
+
+-   **Tres mecanismos, tres remedios:** censura → Tobit; truncamiento → regresión truncada; selección incidental → Heckman. Primero se describe el mecanismo; después se elige el estimador.
+-   **Tobit:** un solo $(\boldsymbol\beta, \sigma)$ gobierna la probabilidad de participar y la cantidad. $\beta_j$ es el efecto sobre $y^*$; los efectos sobre lo observado se obtienen con $\Phi$, $\phi$ y $\sigma$, y se resumen con el **APE**.
+-   **Heckman:** la selección omite la variable $\lambda(\mathbf{x}\boldsymbol\delta_2)$; corregirla exige normalidad y una variable excluida creíble.
+-   **En `mroz`:** el APE de `educ` sobre las horas es `r fmt(efectos[["APE: prom[Φ(xᵢβ/σ)]·β"]][efectos$Variable == "educ"], 1)` horas por año (vs. $\hat\beta_{Tobit} =$ `r fmt(pend["educ"], 1)`); el retorno a la educación es `r pp(coef(model_heckman_ex, part = "outcome")["educ"], 1)`% con Heckit y `r pp(coef(ols_heck_model)["educ"], 1)`% con MCO.
+-   **Causalidad:** ni Tobit ni Heckman cierran puertas traseras; la lectura causal depende del **diseño** y de supuestos explícitos.
+
+#### Conclusiones generales: la imagen que hay que recordar {.smaller}
+
+```{r}
+#| label: plot_final
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5.2
+
+g_mecanismos
+```
+
+#### ¿Cuándo usar cada modelo? {.smaller}
+
+|   | Tobit | Regresión truncada | Heckman |
+|------------------|------------------|------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Mecanismo** | $y = \max(0, y^*)$ | Sólo entran unidades con $y^* > 0$ | $y_1$ observada si $y_2 = 1$ |
+| **¿Vemos** $\mathbf{x}$ de todos? | Sí | No | Sí |
+| **En el DAG** | Transformación de $y^*$ (sin selección) | Condicionar en hijo de $y^*$ | Condicionar en colisionador $S$ |
+| **Supuesto clave** | $u \mid \mathbf{x}$ normal, homocedástico | Igual que Tobit | Normalidad conjunta + exclusión |
+| **R** | `censReg`, `AER::tobit` | `truncreg` | `sampleSelection::selection` |
+
+#### Errores comunes {.smaller}
+
+::: ojo
+1.  **Usar Tobit cuando el problema es de selección** (o al revés): ¿la $y$ faltante **existe** (salario ofrecido) o el cero **es** el resultado (horas)?
+2.  **Comparar** $\hat\beta_{Tobit}$ con $\hat\beta_{MCO}$: miden cosas distintas (latente vs. observada). Compare **APE/PEA**.
+3.  **Escalar el intercepto o `logSigma`** con el factor $\Phi(\cdot)$: sólo se escalan las pendientes; con $exper^2$ el efecto es $(\beta_{exper} + 2\beta_{exper^2}\,exper)\times$ factor.
+4.  **Confundir** el efecto condicional ($y>0$) con el incondicional: $\Phi(\cdot)\beta_j$ es para **toda** la población.
+5.  **Estimar Heckman sin restricción de exclusión** y confiar en la no linealidad de $\lambda$.
+6.  **Concluir "no hay selección"** sólo porque $\hat\gamma_1$ no es significativo. Si la normalidad o la exclusión no son creíbles, una alternativa es **acotar** el efecto (identificación parcial).
+7.  **Creer que Tobit o Heckman resuelven confusión**: ninguno cierra puertas traseras por $U$; eso exige un diseño de identificación.
+:::
+
+::: fuente
+Identificación parcial: Huntington-Klein, *The Effect*, versión en línea, cap. 21 (*Partial Identification*).
+:::
+
+#### Resumen {.smaller}
+
+-   Con **masa en cero**, MCO es inconsistente; el Tobit modela $y^*$ y la censura con $(\boldsymbol\beta, \sigma)$ estimados por MV.
+-   $\beta_j$ es el efecto sobre $y^*$. Los efectos sobre $\text{E}(y \mid \mathbf{x})$ y $\text{E}(y \mid \mathbf{x}, y>0)$ se obtienen con los factores $\Phi(\cdot)$ y $1 - \lambda(\cdot)[\cdot + \lambda(\cdot)]$.
+-   **McDonald–Moffitt:** efecto total = margen extensivo + margen intensivo.
+-   La **selección muestral** es condicionar en un **colisionador**: abre un camino espurio entre $\mathbf{x}$ y el error.
+-   **Heckman:** agrega $\lambda(\mathbf{x}\boldsymbol\delta_2)$ como regresor; necesita normalidad y una **restricción de exclusión** creíble.
+-   Ningún modelo convierte una asociación en causalidad sin un **supuesto de identificación** explícito.
+
+#### Referencias {.smaller}
+
+-   Cragg, J. G. (1971). Some Statistical Models for Limited Dependent Variables with Application to the Demand for Durable Goods. *Econometrica*, 39(5), 829–844.
+-   Heckman, J. J. (1976). The Common Structure of Statistical Models of Truncation, Sample Selection and Limited Dependent Variables and a Simple Estimator for Such Models. *Annals of Economic and Social Measurement*, 5(4), 475–492.
+-   Heckman, J. J. (1979). Sample Selection Bias as a Specification Error. *Econometrica*, 47(1), 153–161.
+-   Huntington-Klein, N. (2021). *The Effect: An Introduction to Research Design and Causality*. Chapman & Hall/CRC. Versión en línea: <https://theeffectbook.net/> (caps. 6–8 y 21).
+-   McDonald, J. F., & Moffitt, R. A. (1980). The Uses of Tobit Analysis. *The Review of Economics and Statistics*, 62(2), 318–321.
+-   Mroz, T. A. (1987). The Sensitivity of an Empirical Model of Married Women's Hours of Work to Economic and Statistical Assumptions. *Econometrica*, 55(4), 765–799.
+-   Tobin, J. (1958). Estimation of Relationships for Limited Dependent Variables. *Econometrica*, 26(1), 24–36.
+-   Wooldridge, J. M. (2010). *Econometric Analysis of Cross Section and Panel Data* (2nd ed.). MIT Press.
